@@ -1,10 +1,10 @@
 /**
  * BattleActionConfig — shared definition + display order for the battle
- * action bar (ATK/GRD/TLK/ITM/ESC). The order is persisted so it can be
+ * action bar (ATK/ABL/GRD/TLK/ITM/ESC). The order is persisted so it can be
  * rearranged from the Stats Menu and read back by BattleSystem.
  */
 
-export type BattleActionId = 'attack' | 'guard' | 'talk' | 'item' | 'escape'
+export type BattleActionId = 'attack' | 'ability' | 'guard' | 'talk' | 'item' | 'escape'
 
 export interface BattleActionDef {
   id: BattleActionId
@@ -18,13 +18,14 @@ export interface BattleActionDef {
 
 export const BATTLE_ACTION_DEFS: Record<BattleActionId, BattleActionDef> = {
   attack: { id: 'attack', acronym: 'ATK', icon: '⚔', fullLabel: 'Attack' },
+  ability: { id: 'ability', acronym: 'ABL', icon: '✨', fullLabel: 'Abilities' },
   guard: { id: 'guard', acronym: 'GRD', icon: '🛡', fullLabel: 'Guard' },
   talk: { id: 'talk', acronym: 'TLK', icon: '💬', fullLabel: 'Talk' },
   item: { id: 'item', acronym: 'ITM', icon: '🎒', fullLabel: 'Items' },
   escape: { id: 'escape', acronym: 'ESC', icon: '🏃', fullLabel: 'Escape' },
 }
 
-const DEFAULT_ORDER: BattleActionId[] = ['attack', 'guard', 'talk', 'item', 'escape']
+const DEFAULT_ORDER: BattleActionId[] = ['attack', 'ability', 'guard', 'talk', 'item', 'escape']
 const STORAGE_KEY = 'battleActionOrder_v1'
 
 /** Current left-to-right order of the battle action bar (persisted). */

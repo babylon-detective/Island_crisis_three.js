@@ -49,6 +49,15 @@ or through the debug console (`switchCamera('freeview')`).
 | **Shift** | Run (hold) |
 | **Ctrl** | Crouch (hold) |
 
+### Abilities
+
+| Key | Action |
+|-----|--------|
+| **Q** / **Gamepad RB** | Open the ability menu (field), or the ABL action (battle) |
+| **R** | Re-cast the last field ability |
+
+See [`docs/ABILITY_SYSTEM.md`](docs/ABILITY_SYSTEM.md) for the full Combat / Field / Shared hierarchy.
+
 ### Animation Browser
 
 | Key | Action |

@@ -53,6 +53,19 @@ itemSystem.registerItem({
 })
 ```
 
+### Consumables and the ability system
+
+The item and ability systems share one effect pipeline.
+`InventoryDisplay.setItemEffectHook` forwards each consumed item's `effects` to
+`AbilitySystem.applyItemEffects`, which runs after `PlayerStatsSystem.applyEffects`.
+The battle item path makes the same call.
+
+* `{ stat: 'mp', value }` restores **EP** (ability points). Ether uses this.
+* `{ stat: 'cure:<status>', value }` removes a status. Antidote uses
+  `cure:poison`, the same effect as the Cure Poison ability.
+
+See `ABILITY_SYSTEM.md`.
+
 `ItemSystem` also exposes a **flattened `ItemDefinition`** view (`getDefinition(id)`)
 merging `ItemBase` with the consumable fields — this is what `BattleSystem`,
 `InventoryDisplay`, and `PlayerStatsSystem` consume; they never need to know

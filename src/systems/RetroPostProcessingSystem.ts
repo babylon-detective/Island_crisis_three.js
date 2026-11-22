@@ -31,7 +31,13 @@ export class RetroPostProcessingSystem {
     edgeIntensity: 0.8,         // Edge opacity (0.0-1.0)
     edgeColor: new THREE.Color(0x000000), // Edge color (default black)
     depthEdgeThreshold: 0.01,   // Depth edge sensitivity (0.0 = off)
-    normalEdgeThreshold: 0.3    // Normal edge sensitivity (0.0 = off)
+    normalEdgeThreshold: 0.3,   // Normal edge sensitivity (0.0 = off)
+    // Tonal range: large light/dark masses are held inside [blackFloor, whiteCeiling];
+    // only local accents (highlights, core shadow lines) reach pure black/white.
+    blackFloor: 0.07,
+    whiteCeiling: 0.9,
+    accentThreshold: 0.18,      // Luminance gap vs. neighbourhood that counts as an accent
+    accentRadius: 6.0           // Neighbourhood radius in render-target pixels
   }
   
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
@@ -86,8 +92,27 @@ export class RetroPostProcessingSystem {
       uniform float uDitherAmount;
       uniform float uContrast;
       uniform float uSaturation;
+      uniform float uBlackFloor;
+      uniform float uWhiteCeiling;
+      uniform float uAccentThreshold;
+      uniform float uAccentRadius;
       
       varying vec2 vUv;
+      
+      const vec3 LUMA = vec3(0.299, 0.587, 0.114);
+      
+      float localMeanLuma(vec2 uv, vec2 r) {
+        float sum = 0.0;
+        sum += dot(texture2D(tDiffuse, uv + vec2( r.x, 0.0)).rgb, LUMA);
+        sum += dot(texture2D(tDiffuse, uv + vec2(-r.x, 0.0)).rgb, LUMA);
+        sum += dot(texture2D(tDiffuse, uv + vec2(0.0,  r.y)).rgb, LUMA);
+        sum += dot(texture2D(tDiffuse, uv + vec2(0.0, -r.y)).rgb, LUMA);
+        sum += dot(texture2D(tDiffuse, uv + r * 0.7071).rgb, LUMA);
+        sum += dot(texture2D(tDiffuse, uv - r * 0.7071).rgb, LUMA);
+        sum += dot(texture2D(tDiffuse, uv + vec2(r.x, -r.y) * 0.7071).rgb, LUMA);
+        sum += dot(texture2D(tDiffuse, uv + vec2(-r.x, r.y) * 0.7071).rgb, LUMA);
+        return sum * 0.125;
+      }
       
       // Dithering pattern (Bayer 4x4)
       float ditherPattern(vec2 coord) {
@@ -121,6 +146,7 @@ export class RetroPostProcessingSystem {
         
         // Sample the texture
         vec4 color = texture2D(tDiffuse, pixelatedUv);
+        float srcLuma = dot(color.rgb, LUMA);
         
         // Apply contrast
         color.rgb = (color.rgb - 0.5) * uContrast + 0.5;
@@ -142,6 +168,13 @@ export class RetroPostProcessingSystem {
         // Clamp to valid range
         color.rgb = clamp(color.rgb, 0.0, 1.0);
         
+        // Tonal range: compress masses, let pixels that pop from their surroundings keep full range
+        float meanLuma = localMeanLuma(pixelatedUv, uAccentRadius / uResolution);
+        float diff = srcLuma - meanLuma;
+        float accent = smoothstep(uAccentThreshold, uAccentThreshold * 2.0, abs(diff));
+        vec3 massColor = mix(vec3(uBlackFloor), vec3(uWhiteCeiling), color.rgb);
+        color.rgb = mix(massColor, color.rgb, accent);
+        
         gl_FragColor = color;
       }
     `
@@ -161,7 +194,11 @@ export class RetroPostProcessingSystem {
         uEdgeIntensity: { value: this.config.edgeIntensity },
         uEdgeColor: { value: this.config.edgeColor },
         uDepthEdgeThreshold: { value: this.config.depthEdgeThreshold },
-        uNormalEdgeThreshold: { value: this.config.normalEdgeThreshold }
+        uNormalEdgeThreshold: { value: this.config.normalEdgeThreshold },
+        uBlackFloor: { value: this.config.blackFloor },
+        uWhiteCeiling: { value: this.config.whiteCeiling },
+        uAccentThreshold: { value: this.config.accentThreshold },
+        uAccentRadius: { value: this.config.accentRadius }
       },
       vertexShader,
       fragmentShader
@@ -199,6 +236,10 @@ export class RetroPostProcessingSystem {
       this.retroPass.uniforms.uEdgeColor.value.copy(this.config.edgeColor)
       this.retroPass.uniforms.uDepthEdgeThreshold.value = this.config.depthEdgeThreshold
       this.retroPass.uniforms.uNormalEdgeThreshold.value = this.config.normalEdgeThreshold
+      this.retroPass.uniforms.uBlackFloor.value = this.config.blackFloor
+      this.retroPass.uniforms.uWhiteCeiling.value = this.config.whiteCeiling
+      this.retroPass.uniforms.uAccentThreshold.value = this.config.accentThreshold
+      this.retroPass.uniforms.uAccentRadius.value = this.config.accentRadius
       
       const oldRenderTarget = this.renderer.getRenderTarget()
       
@@ -315,6 +356,16 @@ export class RetroPostProcessingSystem {
   
   public setNormalEdgeThreshold(threshold: number): void {
     this.config.normalEdgeThreshold = Math.max(0, threshold)
+  }
+
+  public setTonalRange(blackFloor: number, whiteCeiling: number): void {
+    this.config.blackFloor = Math.max(0, Math.min(0.5, blackFloor))
+    this.config.whiteCeiling = Math.max(0.5, Math.min(1, whiteCeiling))
+  }
+
+  public setAccentDetection(threshold: number, radius: number): void {
+    this.config.accentThreshold = Math.max(0.01, threshold)
+    this.config.accentRadius = Math.max(1, radius)
   }
   
   /**

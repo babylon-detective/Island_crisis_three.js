@@ -1,0 +1,326 @@
+/**
+ * AbilityRuntime — composition root for the ability system.
+ *
+ * Builds AbilitySystem + FieldInteractableSystem + AbilityMenu + AbilityHUD and
+ * implements the FieldServices / FieldHooks adapters against the game's
+ * concrete systems, so main.ts only needs: construct → update(dt) → key hooks.
+ */
+import * as THREE from 'three'
+import type { CollisionSystem } from '../CollisionSystem'
+import type { ClimbSystem } from '../ClimbSystem'
+import type { PlayerController } from '../PlayerController'
+import type { NPCSystem } from '../NPCSystem'
+import type { NPCAISystem } from '../NPCAISystem'
+import type { BattleSystem } from '../BattleSystem'
+import type { ItemSystem } from '../ItemSystem'
+import type { PlayerStatsSystem } from '../PlayerStatsSystem'
+import type { GUI } from 'three/examples/jsm/libs/lil-gui.module.min.js'
+import { registerEditorPanel, addEditorPrintButton } from '../DebugGUIManager'
+import { AbilitySystem, type FieldServices, type PartyMember, type PlayerAbilityModifiers } from './AbilitySystem'
+import { FieldInteractableSystem } from './FieldInteractables'
+import { AbilityMenu } from './AbilityMenu'
+import { AbilityHUD } from './AbilityHUD'
+import { CombatantStatus } from './StatusEffects'
+import { pathLabel } from './AbilityCatalog'
+import type { Element } from './AbilityTypes'
+
+export interface AbilityRuntimeDeps {
+  scene: THREE.Scene
+  collision: CollisionSystem
+  climb: ClimbSystem | null
+  player: PlayerController
+  npcs: NPCSystem
+  ai: NPCAISystem
+  battle: BattleSystem
+  items: ItemSystem
+  stats: PlayerStatsSystem
+  /** Ocean surface height; the beach sand band sits just above it. */
+  oceanLevel: number
+}
+
+const ELEMENT_COLORS: Record<Element, number> = {
+  earth: 0xd9a85b, water: 0x6fc8ff, fire: 0xff7a3d, wind: 0xb9f27a, neutral: 0xeeeeff,
+}
+
+interface Transport { from: THREE.Vector3; to: THREE.Vector3; t: number; duration: number; arc: number }
+interface Burst { mesh: THREE.Mesh; t: number }
+
+export class AbilityRuntime {
+  readonly abilities: AbilitySystem
+  readonly field: FieldInteractableSystem
+  readonly menu: AbilityMenu
+  readonly hud: AbilityHUD
+  private deps: AbilityRuntimeDeps
+  private retreatPoint: THREE.Vector3
+  private concealed = false
+  private encounterRate = 1
+  private transport: Transport | null = null
+  private bursts: Burst[] = []
+  private burstGeo = new THREE.SphereGeometry(1, 16, 12)
+
+  /** Tunables exposed in the debug editor. */
+  readonly runtimeConfig = {
+    /** Beach ground (just above the ocean) counts as sand for the Sand ability. */
+    beachCountsAsSand: true,
+    beachBandMin: 0.2,
+    beachBandMax: 1.6,
+    lashDuration: 1.1,
+  }
+
+  constructor(deps: AbilityRuntimeDeps) {
+    this.deps = deps
+    this.abilities = new AbilitySystem()
+    this.retreatPoint = deps.player.getPosition().clone()
+
+    this.field = new FieldInteractableSystem(deps.scene, deps.collision, deps.climb, {
+      getPlayerPosition: () => deps.player.getPosition().clone(),
+      getPlayerFacing: () => this.facing(),
+      grantItem: (id, qty) => deps.items.addItem(id, qty),
+      transportPlayer: (to, duration, arc) => {
+        this.transport = { from: deps.player.getPosition().clone(), to: to.clone(), t: 0, duration, arc }
+      },
+      isSandMode: () => this.abilities.isEffectActive('sand'),
+    })
+
+    this.menu = new AbilityMenu(this.abilities)
+    this.hud = new AbilityHUD(this.abilities)
+
+    const status = new CombatantStatus()
+    const leader: PartyMember = {
+      id: 'player', name: 'Player', side: 'ally', element: 'neutral', status,
+      getHP: () => deps.stats.getHP(),
+      getMaxHP: () => deps.stats.getMaxHP(),
+      isDown: () => deps.stats.getHP() <= 0,
+      setHP: v => deps.stats.setHP(Math.max(0, Math.min(deps.stats.getMaxHP(), Math.round(v)))),
+    }
+    this.abilities.addPartyMember(leader)
+    this.abilities.setField(this.field, this.buildServices())
+    deps.battle.setAbilitySystem(this.abilities, this.menu)
+
+    this.abilities.onEvent(e => {
+      if (e.type === 'cast' && e.context === 'field') {
+        this.hud.toast(e.result.messages.join(' '), e.result.ok ? 'ok' : 'fail')
+      }
+    })
+  }
+
+  // ── Adapters ────────────────────────────────────────────────────────────
+
+  private facing(): THREE.Vector3 {
+    const yaw = this.deps.player.getFacingYaw()
+    return new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw))
+  }
+
+  private applyEncounterState(): void {
+    const mult = this.concealed ? 0 : this.encounterRate
+    this.deps.ai.setAwarenessMultiplier(mult)
+    this.deps.battle.setEncounterModifiers(this.concealed, this.encounterRate)
+  }
+
+  private buildServices(): FieldServices {
+    const d = this.deps
+    return {
+      getPlayerPosition: () => d.player.getPosition().clone(),
+      getPlayerFacing: () => this.facing(),
+      setPlayerPosition: p => d.player.setPosition(p),
+      isPlayerMoving: () => d.player.isMoving(),
+      isSwimming: () => d.player.isSwimming(),
+      setPlayerModifiers: (mods: PlayerAbilityModifiers) => d.player.setAbilityModifiers(mods),
+      setConcealed: c => { this.concealed = c; this.applyEncounterState() },
+      setEncounterRate: m => { this.encounterRate = m; this.applyEncounterState() },
+      findNearestNPC: range => {
+        const p = d.player.getPosition()
+        let best: { id: string; position: THREE.Vector3; hostile: boolean; behaviour?: string } | null = null
+        let bestDist = Infinity
+        for (const npc of d.npcs.getNPCsInRadius(p, range)) {
+          const dist = npc.position.distanceTo(p)
+          if (dist < bestDist) {
+            bestDist = dist
+            best = { id: npc.id, position: npc.position.clone(), hostile: d.npcs.isHostile(npc.id), behaviour: d.ai.getBehaviour(npc.id) }
+          }
+        }
+        return best
+      },
+      sleepNPC: (id, seconds) => {
+        d.ai.sleepNPC(id, seconds)
+        d.npcs.setInteractionCooldown(id, seconds * 1000)
+      },
+      getRetreatPoint: () => this.retreatPoint.clone(),
+      pickDestination: (title, options, cb) => this.menu.openList(title, options, cb),
+      isOnSand: pos => {
+        if (!this.runtimeConfig.beachCountsAsSand || d.player.isSwimming()) return false
+        const g = d.collision.getGroundHeight(pos.x, pos.z)
+        return g >= d.oceanLevel + this.runtimeConfig.beachBandMin && g <= d.oceanLevel + this.runtimeConfig.beachBandMax
+      },
+      notify: msg => this.hud.toast(msg, 'info'),
+      burst: (pos, element) => this.spawnBurst(pos, element),
+    }
+  }
+
+  private spawnBurst(pos: THREE.Vector3, element: Element): void {
+    const mat = new THREE.MeshBasicMaterial({ color: ELEMENT_COLORS[element], transparent: true, opacity: 0.6, depthWrite: false })
+    const mesh = new THREE.Mesh(this.burstGeo, mat)
+    mesh.position.copy(pos)
+    mesh.scale.setScalar(0.1)
+    this.deps.scene.add(mesh)
+    this.bursts.push({ mesh, t: 0 })
+  }
+
+  // ── Public API (main.ts) ────────────────────────────────────────────────
+
+  /** World frozen while the ability menu is open in the field. */
+  freezesWorld(): boolean {
+    return this.menu.isOpen() && !this.deps.battle.isBattleActive()
+  }
+
+  isMenuOpen(): boolean {
+    return this.menu.isOpen()
+  }
+
+  openFieldMenu(): void {
+    if (this.menu.isOpen()) return
+    this.menu.openAbilities('field', id => this.cast(id))
+  }
+
+  cast(id: string): boolean {
+    if (this.deps.battle.isBattleActive()) return this.deps.battle.castBattleAbility(id)
+    return this.abilities.castInField(id).ok
+  }
+
+  recastLast(): void {
+    const last = this.abilities.getLastFieldAbility()
+    if (!last) {
+      this.hud.toast('No field ability used yet. Press Q to choose one.', 'info')
+      return
+    }
+    this.cast(last)
+  }
+
+  setRetreatPoint(p: THREE.Vector3): void {
+    this.retreatPoint.copy(p)
+  }
+
+  /** `exploring` = no dialogue/battle/menu modal is active. */
+  update(dt: number, exploring: boolean): void {
+    this.field.update(dt)
+    if (exploring) this.abilities.updateField(dt)
+    this.hud.setVisible(exploring || this.menu.isOpen())
+    if (exploring) this.hud.update(dt)
+
+    if (this.transport) {
+      const tr = this.transport
+      tr.t = Math.min(1, tr.t + dt / tr.duration)
+      const p = tr.from.clone().lerp(tr.to, tr.t)
+      p.y += Math.sin(tr.t * Math.PI) * tr.arc
+      this.deps.player.setPosition(p)
+      if (tr.t >= 1) this.transport = null
+    }
+
+    for (let i = this.bursts.length - 1; i >= 0; i--) {
+      const b = this.bursts[i]
+      b.t += dt / 0.5
+      b.mesh.scale.setScalar(0.1 + b.t * 1.6)
+      ;(b.mesh.material as THREE.MeshBasicMaterial).opacity = 0.6 * (1 - b.t)
+      if (b.t >= 1) {
+        this.deps.scene.remove(b.mesh)
+        ;(b.mesh.material as THREE.Material).dispose()
+        this.bursts.splice(i, 1)
+      }
+    }
+  }
+
+  spawnTestCourse(): number {
+    const origin = this.deps.player.getPosition().clone()
+    return this.field.spawnTestCourse(origin, this.facing()).length
+  }
+
+  /** Console helpers: castAbility, listAbilities, spawnAbilityTestCourse, … */
+  installWindowHelpers(): void {
+    const w = window as any
+    w.abilities = this.abilities
+    w.fieldInteractables = this.field
+    w.castAbility = (id: string) => this.cast(id)
+    w.listAbilities = (context?: 'battle' | 'field') => {
+      const rows = this.abilities.getAllDefinitions()
+        .filter(d => !context || (context === 'battle' ? d.battle : d.field))
+        .map(d => ({ id: d.id, name: d.name, path: pathLabel(d.path), overlap: d.overlap, cost: d.cost, learned: this.abilities.isLearned(d.id) }))
+      console.table(rows)
+      return rows.length
+    }
+    w.spawnAbilityTestCourse = () => this.spawnTestCourse()
+    w.clearAbilityTestCourse = () => this.clearTestCourse()
+  }
+
+  clearTestCourse(): void {
+    for (const inst of this.field.all().filter(i => i.id.startsWith('tc-'))) this.field.remove(inst.id)
+  }
+
+  /** "Abilities" panel in the docked debug editor. */
+  registerDebugPanel(): void {
+    const a = this.abilities
+    registerEditorPanel({
+      id: 'abilities',
+      label: 'Abilities',
+      icon: '✨',
+      dock: 'right',
+      sections: [
+        {
+          id: 'abilities-resources',
+          build: (gui: GUI) => {
+            const f = gui.addFolder('Resources & Rules')
+            const live = { ep: a.getEP(), refill: () => { a.setEP(a.getMaxEP()); live.ep = a.getEP() } }
+            f.add(a.config, 'maxEp', 5, 99, 1).name('Max EP')
+            f.add(live, 'ep', 0, 99, 1).name('EP').listen().onChange((v: number) => a.setEP(v))
+            f.add(live, 'refill').name('Refill EP')
+            f.add(a.config, 'epRegenPerSecond', 0, 5, 0.1).name('EP regen / s (walking)')
+            f.add(a.config, 'fieldPoisonInterval', 1, 20, 0.5).name('Field poison interval')
+            f.add(a.config, 'hintRange', 1, 15, 0.5).name('Hint range')
+            f.add(a.config, 'enemyAfflictChance', 0, 1, 0.01).name('Enemy affliction chance')
+            f.add(a.config, 'chargeMax', 1, 9, 1).name('Summon charge max')
+            f.add(a.config, 'consumeOnMiss').name('Spend EP on miss')
+            const charges = { earth: 0, water: 0, fire: 0, wind: 0 }
+            for (const el of ['earth', 'water', 'fire', 'wind'] as const) {
+              f.add(charges, el, 0, 9, 1).name(`Charge: ${el}`).onChange((v: number) => a.setCharge(el, v))
+            }
+            const rt = gui.addFolder('Field runtime')
+            rt.add(this.runtimeConfig, 'beachCountsAsSand').name('Beach counts as sand')
+            rt.add(this.runtimeConfig, 'beachBandMin', -1, 3, 0.1).name('Beach band min (above ocean)')
+            rt.add(this.runtimeConfig, 'beachBandMax', -1, 5, 0.1).name('Beach band max (above ocean)')
+            addEditorPrintButton(f, 'Ability Config', () => ({ ...a.config, runtime: this.runtimeConfig }))
+            setInterval(() => { live.ep = a.getEP() }, 500)
+          },
+        },
+        {
+          id: 'abilities-catalog',
+          build: (gui: GUI) => {
+            const f = gui.addFolder('Catalog')
+            const ids = a.getAllDefinitions().map(d => d.id)
+            const pick = { id: ids[0] ?? '', name: a.getDefinition(ids[0] ?? '')?.name ?? '' }
+            f.add(pick, 'id', ids).name('Ability').onChange((id: string) => { pick.name = a.getDefinition(id)?.name ?? '' })
+            f.add(pick, 'name').name('Display name').listen().onFinishChange((n: string) => a.rename(pick.id, n))
+            f.add({ cast: () => this.cast(pick.id) }, 'cast').name('Cast (current context)')
+            f.add({ learn: () => a.learn(pick.id) }, 'learn').name('Learn')
+            f.add({ forget: () => a.forget(pick.id) }, 'forget').name('Forget')
+            f.add({ all: () => a.learnAll() }, 'all').name('Learn all')
+            f.add({ reset: () => a.resetLearned() }, 'reset').name('Reset to starter set')
+            f.add({ open: () => this.openFieldMenu() }, 'open').name('Open field menu')
+            f.add({ print: () => a.printState() }, 'print').name('Print state')
+            addEditorPrintButton(f, 'Ability Catalog', () => a.getAllDefinitions().map(d => ({
+              id: d.id, name: d.name, nameStatus: d.nameStatus, path: d.path.join('/'), overlap: d.overlap, cost: d.cost,
+            })))
+          },
+        },
+        {
+          id: 'abilities-field',
+          build: (gui: GUI) => {
+            const f = gui.addFolder('Field Interactables')
+            f.add({ spawn: () => this.spawnTestCourse() }, 'spawn').name('Spawn test course here')
+            f.add({ clear: () => this.clearTestCourse() }, 'clear').name('Clear test course')
+            f.add({ retreat: () => this.setRetreatPoint(this.deps.player.getPosition()) }, 'retreat').name('Set Retreat point here')
+            addEditorPrintButton(f, 'Interactable Specs', () => this.field.exportSpecs())
+          },
+        },
+      ],
+    })
+  }
+}

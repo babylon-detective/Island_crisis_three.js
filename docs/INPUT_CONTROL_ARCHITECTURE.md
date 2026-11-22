@@ -85,6 +85,8 @@ Navigation gameplay:
 - `K`: fight / attack
 - `I`: camera mode
 - `Shift`: run
+- `Q`: open the ability menu (field context)
+- `R`: re-cast the last field ability
 
 Dialogue:
 
@@ -100,8 +102,17 @@ Battle:
 - `J`: attack
 - `K`: guard
 - `I`: item
+- `Q`: abilities (ABL)
 - `L`, `Escape`: escape
 - `Enter`: confirm currently highlighted action
+
+Ability menu (battle or field; it owns the keyboard while open through a
+capture-phase `window` listener, and only `F2` passes through):
+
+- `W` / `S`: select ability
+- `A` / `D`: switch category
+- `Enter`, `Space`, `J`: cast
+- `Escape`, `L`, `Q`, `Backspace`: close
 
 ### Mouse
 
@@ -128,6 +139,7 @@ Navigation gameplay:
 - `A`: confirm / talk
 - `X`: fight / attack
 - `R3`: camera mode
+- `RB`: open the ability menu
 - `Start`: pause
 
 Dialogue:
@@ -144,7 +156,12 @@ Battle:
 - `X`: attack
 - `A`: guard
 - `Y`: item
+- `RB`: abilities (ABL)
 - `B`: escape
+
+While the ability menu is open, `handleModalGamepadInput` routes to it first:
+D-pad/stick up and down select an ability, left and right switch category,
+`A` or `X` casts, and `B` or `RB` closes.
 
 ### Mobile touch
 
@@ -329,4 +346,5 @@ Whenever input changes, verify all of these:
 ## 10. Related Docs
 
 - `INSTRUCTIONS.md` for overall controls and architecture
+- `docs/ABILITY_SYSTEM.md` for ability controls and the menu
 - `docs/SCALING_ARCHITECTURE.md` for system growth and performance constraints

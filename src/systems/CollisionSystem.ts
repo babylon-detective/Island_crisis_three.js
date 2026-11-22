@@ -49,6 +49,9 @@ export class CollisionSystem {
   private landMeshes: LandMeshInfo[] = []
   private landMeshObjects: THREE.Mesh[] = []
   private heightmaps: HeightmapCollider[] = [] // Baked heightmap colliders for GLB models
+  /** Implicit walkable floor at sea level (see OCEAN_LEVEL in main.ts). */
+  private oceanFloorY = -2.0
+  private oceanFloorActive = true
   private wallColliders: WallCollider[] = []     // AABB obstacles (trees, walls, buildings)
   private raycaster: THREE.Raycaster = new THREE.Raycaster()
   private tempVector: THREE.Vector3 = new THREE.Vector3()
@@ -143,7 +146,17 @@ export class CollisionSystem {
    */
   public registerWallCollider(collider: WallCollider): void {
     this.wallColliders.push(collider)
+    this.groundHeightCache.clear()
     logger.debug(LogModule.COLLISION, `Registered wall collider "${collider.id}" walkable=${collider.walkable}`)
+  }
+
+  /** Remove a wall collider by id (dynamic obstacles: frozen pillars, pushed blocks…). */
+  public unregisterWallCollider(id: string): boolean {
+    const i = this.wallColliders.findIndex(w => w.id === id)
+    if (i < 0) return false
+    this.wallColliders.splice(i, 1)
+    this.groundHeightCache.clear()
+    return true
   }
 
   /**
@@ -610,19 +623,22 @@ export class CollisionSystem {
    * Uses mesh world matrix to ensure correct coordinate transformation
    */
   private getGroundHeightOptimized(x: number, z: number): number {
+    const floor = this.oceanFloorActive ? this.oceanFloorY : -Infinity
     if (this.landMeshes.length === 0 && this.heightmaps.length === 0) {
-      return -2.0 // Ocean surface level
+      return floor
     }
 
-    // ── 0. Check cache first ──
+    // ── 0. Check cache first (only the default, ocean-floored query is cached) ──
     const now = performance.now()
     const cacheKey = `${Math.round(x * 10)}_${Math.round(z * 10)}`
-    const cached = this.groundHeightCache.get(cacheKey)
-    if (cached && (now - cached.timestamp) < this.cacheTimeout) {
-      return cached.height
+    if (this.oceanFloorActive) {
+      const cached = this.groundHeightCache.get(cacheKey)
+      if (cached && (now - cached.timestamp) < this.cacheTimeout) {
+        return cached.height
+      }
     }
 
-    let maxGroundHeight = -2.0 // Start with ocean surface level
+    let maxGroundHeight = floor // Start with ocean surface level (or nothing)
 
     // ── 1. Check baked heightmaps first (O(1) per heightmap) ──
     for (const hm of this.heightmaps) {
@@ -638,7 +654,7 @@ export class CollisionSystem {
     const allMeshes = this.landMeshObjects
     
     // Find the highest bounding box to start raycast from
-    let highestY = -2.0
+    let highestY = floor
     for (const info of this.landMeshes) {
       const boundingBox = info.boundingBox
       if (x >= boundingBox.min.x && x <= boundingBox.max.x &&
@@ -648,7 +664,7 @@ export class CollisionSystem {
     }
     
     // If we found a mesh in bounds, raycast down to get exact surface
-    if (highestY > -2.0) {
+    if (highestY > floor) {
       // Cast from well above the mesh to ensure we hit the top surface
       const rayStartY = Math.max(highestY + 200, 500)
       this.tempVector.set(x, rayStartY, z)
@@ -714,6 +730,7 @@ export class CollisionSystem {
     }
 
     const result = maxGroundHeight + this.groundHeightOffset
+    if (!this.oceanFloorActive) return result
 
     // ── 3. Write to cache ──
     this.groundHeightCache.set(cacheKey, { x, z, height: result, timestamp: now })
@@ -918,6 +935,22 @@ export class CollisionSystem {
    */
   public getGroundHeight(x: number, z: number): number {
     return this.getGroundHeightOptimized(x, z)
+  }
+
+  /** Terrain height without the implicit ocean floor (-Infinity over open sea). */
+  public getSeabedHeight(x: number, z: number): number {
+    return this.withoutOceanFloor(() => this.getGroundHeightOptimized(x, z))
+  }
+
+  /**
+   * Run collision queries with the implicit ocean-surface floor disabled, so a
+   * swimming body can sink below sea level. Not re-entrant-safe by design: the
+   * previous state is always restored.
+   */
+  public withoutOceanFloor<T>(fn: () => T): T {
+    const prev = this.oceanFloorActive
+    this.oceanFloorActive = false
+    try { return fn() } finally { this.oceanFloorActive = prev }
   }
 
   /**

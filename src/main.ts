@@ -34,12 +34,14 @@ import { NPCAISystem } from './systems/NPCAISystem'
 import { DistanceLODSystem, DistanceTier } from './systems/DistanceLODSystem'
 import { DialogueManager } from './systems/DialogueSystem'
 import { BattleSystem } from './systems/BattleSystem'
+import { AbilityRuntime } from './systems/abilities/AbilityRuntime'
 import { BattleAnimSync, registerDefaultSyncPoints } from './systems/BattleAnimSync'
 import { MenuSystem, type PlayerMenuStats } from './systems/MenuSystem'
 import { ItemSystem } from './systems/ItemSystem'
 import { GameFlags } from './systems/GameFlags'
 import { LootTableRegistry } from './systems/LootTable'
 import { SpawnSystem } from './systems/SpawnSystem'
+import { ItemPickupSystem } from './systems/ItemPickupSystem'
 import { PotionScatterSystem } from './systems/PotionScatterSystem'
 import forestCommonLoot from './config/loot-tables/forest_common.json'
 import forestHardLoot from './config/loot-tables/forest_hard.json'
@@ -48,6 +50,7 @@ import { PlayerStatsSystem } from './systems/PlayerStatsSystem'
 import { InventoryDisplay } from './systems/InventoryDisplay'
 import { SoundSystem } from './systems/SoundSystem'
 import { ClimbSystem } from './systems/ClimbSystem'
+import { WaterSystem } from './systems/WaterSystem'
 import { SHADERS, ShaderPath, LIGHTING_VERTEX_CHUNK, LIGHTING_FRAGMENT_CHUNK } from './shaderImports'
 
 // TSL (Three Shader Language) - works with both WebGL and WebGPU!
@@ -136,6 +139,9 @@ interface LandPiece {
   scale: number
 }
 
+/** Still-water height of the open ocean (meshes, water volume and collision floor). */
+const OCEAN_LEVEL = -2
+
 class OceanLODSystem {
   private lodLevels: OceanLODLevel[] = []
   private camera: THREE.Camera
@@ -218,7 +224,7 @@ class OceanLODSystem {
 
       // Create mesh
       const mesh = new THREE.Mesh(geometry, material)
-      mesh.position.set(0, -2, 0) // Fixed position at origin
+      mesh.position.set(0, OCEAN_LEVEL, 0) // Fixed position at origin
       mesh.userData = { 
         id: `ocean-lod-${i}`, 
         type: 'ocean', 
@@ -307,7 +313,7 @@ class OceanLODSystem {
       
       if (isActive) {
         // Keep ocean centered at global origin - DO NOT follow camera
-        level.mesh.position.set(0, -2, 0)
+        level.mesh.position.set(0, OCEAN_LEVEL, 0)
         level.shadowMesh.position.set(0, -1.9, 0)
         
         // For close-up detail, allow slight following to prevent edge visibility
@@ -336,6 +342,23 @@ class OceanLODSystem {
 
   public setWaveAmplitude(amplitude: number): void {
     this.oceanUniforms.uAmplitude.value = amplitude
+  }
+
+  /**
+   * CPU mirror of the deterministic sine layers in ocean-vertex.glsl (the
+   * simplex-noise layers are omitted). Keep in sync with the shader.
+   */
+  public getWaveOffset(x: number, z: number): number {
+    const t = this.oceanUniforms.uTime.value * this.oceanUniforms.uWaveSpeed.value
+    const a = this.oceanUniforms.uAmplitude.value
+    return (
+      Math.sin(x * 0.02 + z * 0.01 + t * 0.5) * a * 2.0 +
+      Math.sin(x * 0.03 + z * 0.02 + t * 0.3) * a * 1.5 +
+      Math.sin(x * 0.1 + z * 0.05 + t * 1.2) * a * 0.8 +
+      Math.sin(x * 0.15 + z * 0.08 + t * 0.9) * a * 0.6 +
+      Math.sin(x * 0.4 + z * 0.3 + t * 2.0) * a * 0.3 +
+      Math.sin(x * 0.6 + z * 0.4 + t * 1.8) * a * 0.2
+    )
   }
 
   public setWindDirection(x: number, z: number): void {
@@ -373,7 +396,7 @@ class OceanLODSystem {
     // Reset all ocean planes to origin
     for (let i = 0; i < this.lodLevels.length; i++) {
       const level = this.lodLevels[i]
-      level.mesh.position.set(0, -2, 0) // Reset to origin
+      level.mesh.position.set(0, OCEAN_LEVEL, 0) // Reset to origin
       level.shadowMesh.position.set(0, -1.9, 0) // Reset shadow mesh too
     }
   }
@@ -894,6 +917,7 @@ class IntegratedThreeJSApp {
   // Animation and systems
   private animationSystem: AnimationSystem
   private oceanLODSystem: OceanLODSystem | null = null
+  private waterSystem = new WaterSystem()
   private landSystem: LandSystem | null = null
   private deviceType: DeviceType
   private inputMethods: InputMethod[]
@@ -927,6 +951,8 @@ class IntegratedThreeJSApp {
   private distanceLOD: DistanceLODSystem = new DistanceLODSystem()
   private dialogueManager: DialogueManager | null = null
   private battleSystem: BattleSystem | null = null
+  /** Ability system composition root (combat / field / shared). See docs/ABILITY_SYSTEM.md. */
+  private abilityRuntime: AbilityRuntime | null = null
   private battleAnimSync: BattleAnimSync | null = null
   private menuSystem: MenuSystem | null = null
   private itemSystem: ItemSystem = new ItemSystem()
@@ -935,6 +961,7 @@ class IntegratedThreeJSApp {
   /** Reusable weighted loot tables, referenced by spawn points (never hardcode an item into a location). */
   private lootTables: LootTableRegistry = new LootTableRegistry()
   private spawnSystem: SpawnSystem | null = null
+  private itemPickupSystem: ItemPickupSystem | null = null
   private potionScatterSystem: PotionScatterSystem | null = null
   /** Single source of truth for player HP; shared by BattleSystem and InventoryDisplay so it persists across battles and exploration. */
   private playerStats: PlayerStatsSystem = new PlayerStatsSystem(30)
@@ -1067,9 +1094,6 @@ class IntegratedThreeJSApp {
     
     // Set up pause overlay hide callback
     this.pauseOverlay.onHide(() => {
-      // If the inventory display is open, it owns the pause state — don't unpause here.
-      // InventoryDisplay.close() will call setPaused(false) when the inventory exits.
-      if (this.inventoryDisplay?.isInventoryActive()) return
       this.pauseManager.setPaused(false)
       // Flush held keys so the key that dismissed the overlay (Enter/Space/Escape)
       // does not also trigger a jump or attack on the first gameplay frame.
@@ -1098,7 +1122,13 @@ class IntegratedThreeJSApp {
       if (this.isGamepadInputActive(input)) {
         this.setActiveInputMode('gamepad')
       }
-      const modalActive = (this.dialogueManager?.isDialogueActive() ?? false) || (this.battleSystem?.isBattleActive() ?? false)
+      // Global pause is the top layer: only Start passes through (PauseOverlay polls its own nav).
+      if (this.pauseManager.getPaused()) {
+        this.playerController.handleGamepadInput(this.getNeutralGamepadInput())
+        if (input.menu) this.togglePause()
+        return
+      }
+      const modalActive = (this.dialogueManager?.isDialogueActive() ?? false) || (this.battleSystem?.isBattleActive() ?? false) || (this.itemPickupSystem?.isBusy() ?? false)
       const modalConsumed = this.handleModalGamepadInput(input)
       this.playerController.handleGamepadInput(modalActive || modalConsumed ? this.getNeutralGamepadInput() : input)
       
@@ -1113,6 +1143,12 @@ class IntegratedThreeJSApp {
       if (input.select && !modalActive && this.menuSystem) {
         traceInputCommand({ source: 'gamepad', target: 'main', command: 'menu-event', result: 'executed' })
         this.menuSystem.toggle(this.getMenuStats())
+      }
+
+      // Handle RB — field ability menu
+      if (input.abilityPressed && !modalConsumed && this.canUseFieldAbilities()) {
+        traceInputCommand({ source: 'gamepad', target: 'main', command: 'ability-menu', result: 'executed' })
+        this.abilityRuntime!.openFieldMenu()
       }
 
       // Handle Y button — Inventory (when not in battle/dialogue/menu)
@@ -1345,14 +1381,32 @@ class IntegratedThreeJSApp {
         this.itemSystem,
         this.cameraManager,
         this.playerController,
-        this.pauseManager,
       )
+      this.inventoryDisplay.setPauseChecker(() => this.pauseManager.getPaused())
+      this.menuSystem.setPauseChecker(() => this.pauseManager.getPaused())
       this.inventoryDisplay.setInputMode(this.activeInputMode)
       this.inventoryDisplay.setPlayerStats(this.playerStats)
       if (this.soundSystem) this.inventoryDisplay.setSoundSystem(this.soundSystem)
 
       // Wire inventory display into battle system for item browsing during combat
       this.battleSystem.setInventoryDisplay(this.inventoryDisplay)
+
+      // Ability system — one verb vocabulary shared by the battle and field loops
+      this.abilityRuntime = new AbilityRuntime({
+        scene: this.scene,
+        collision: this.collisionSystem,
+        climb: this.climbSystem,
+        player: this.playerController,
+        npcs: this.npcSystem,
+        ai: this.npcAISystem,
+        battle: this.battleSystem,
+        items: this.itemSystem,
+        stats: this.playerStats,
+        oceanLevel: OCEAN_LEVEL,
+      })
+      this.inventoryDisplay.setItemEffectHook(effects => this.abilityRuntime?.abilities.applyItemEffects(effects))
+      this.abilityRuntime.installWindowHelpers()
+      this.abilityRuntime.registerDebugPanel()
 
       // Give the player some starter items for testing
       this.itemSystem.addItem('potion', 3)
@@ -1368,6 +1422,21 @@ class IntegratedThreeJSApp {
       this.spawnSystem.registerSpawnPoints(whisperingForestSpawns as any)
       this.spawnSystem.activateLevel('whispering_forest')
       this.spawnSystem.printValidation()
+
+      // World item pickup: '!' prompt → confirm → pick_up anim → centre-screen showcase → confirm
+      this.itemPickupSystem = new ItemPickupSystem({
+        scene: this.scene,
+        itemSystem: this.itemSystem,
+        spawnSystem: this.spawnSystem,
+        playerController: this.playerController,
+        cameraManager: this.cameraManager,
+        characterAnimationSystem: this.characterAnimationSystem,
+        setPlayerAnimLocked: (locked) => this.playerAnimStateMachine?.setEnabled(!locked),
+      })
+      this.itemPickupSystem.setPauseChecker(() => this.pauseManager.getPaused())
+      this.itemPickupSystem.setInputMode(this.activeInputMode)
+      if (this.soundSystem) this.itemPickupSystem.setSoundSystem(this.soundSystem)
+      this.playerController.setPickupManager(this.itemPickupSystem)
 
       // Potion scatter — procedurally sprinkles potions across the level (data-driven, see SpawnSystem)
       this.potionScatterSystem = new PotionScatterSystem(this.spawnSystem, this.lootTables, this.itemSystem, this.collisionSystem)
@@ -1478,12 +1547,15 @@ class IntegratedThreeJSApp {
     const isMoving = this.playerController.isMoving()
     const isRunning = this.playerController.isRunning()
     const isSprinting = this.playerController.isSprinting()
+    const isSwimming = this.playerController.isSwimming()
 
     return {
       speed,
       isGrounded,
-      isJumping: velocity.y > 2.0 && !isGrounded,
-      isFalling: velocity.y < -3.0 && !isGrounded,
+      isJumping: velocity.y > 2.0 && !isGrounded && !isSwimming,
+      isFalling: velocity.y < -3.0 && !isGrounded && !isSwimming,
+      isSwimming,
+      isPushing: this.playerController.isPushing(),
       isRunning: isRunning && isMoving && !isSprinting,
       isSprinting: isSprinting && isMoving,
       isAttacking: false,
@@ -1684,14 +1756,15 @@ class IntegratedThreeJSApp {
     // console.log('🎮 Controls initialized')
   }
 
+  private static readonly DEBUG_STORAGE_KEY = 'island-crisis.debug'
+
   private initDebugSystem(): void {
     this.checkDebugMode()
-    window.addEventListener('hashchange', () => this.checkDebugMode())
+    // Typing #debug into the address bar still works (hash-only edits don't reload).
+    window.addEventListener('hashchange', () => this.setDebugActive(window.location.hash === '#debug'))
     
-    // Add global debug functions
-    ;(window as any).toggleDebug = () => {
-      window.location.hash = this.debugState.active ? '' : 'debug'
-    }
+    // Toggle in place: no hash navigation, so the running game is never reloaded.
+    ;(window as any).toggleDebug = (force?: boolean) => this.setDebugActive(force ?? !this.debugState.active)
     
     ;(window as any).getPerformanceStats = () => {
       return {
@@ -1731,12 +1804,25 @@ class IntegratedThreeJSApp {
   }
 
   private checkDebugMode(): void {
-    const shouldBeActive = window.location.hash === '#debug'
-    
-    if (shouldBeActive && !this.debugState.active) {
-      this.enableDebug()
-    } else if (!shouldBeActive && this.debugState.active) {
-      this.disableDebug()
+    let stored = false
+    try { stored = localStorage.getItem(IntegratedThreeJSApp.DEBUG_STORAGE_KEY) === '1' } catch { /* storage unavailable */ }
+    const shouldBeActive = window.location.hash === '#debug' || (window.location.hash === '' && stored)
+    this.setDebugActive(shouldBeActive)
+  }
+
+  /** Enable/disable the debug editor without touching the page lifecycle. */
+  private setDebugActive(active: boolean): void {
+    if (active && !this.debugState.active) this.enableDebug()
+    else if (!active && this.debugState.active) this.disableDebug()
+
+    try { localStorage.setItem(IntegratedThreeJSApp.DEBUG_STORAGE_KEY, active ? '1' : '0') } catch { /* storage unavailable */ }
+
+    // Keep the URL shareable but use replaceState: it fires no hashchange/navigation.
+    const url = new URL(window.location.href)
+    const desiredHash = active ? '#debug' : ''
+    if (url.hash !== desiredHash) {
+      url.hash = desiredHash
+      history.replaceState(history.state, '', url.toString())
     }
   }
 
@@ -1746,8 +1832,10 @@ class IntegratedThreeJSApp {
     // Create stats
     this.debugState.stats = new Stats()
     this.debugState.stats.dom.style.position = 'absolute'
-    this.debugState.stats.dom.style.bottom = '0px'
-    this.debugState.stats.dom.style.right = '0px'
+    // Sit inside the editor's border strips (26px)
+    this.debugState.stats.dom.style.bottom = '30px'
+    this.debugState.stats.dom.style.right = '30px'
+    this.debugState.stats.dom.style.zIndex = '15001'
     this.debugState.stats.dom.style.top = ''
     this.debugState.stats.dom.style.left = ''
     this.container.appendChild(this.debugState.stats.dom)
@@ -1772,8 +1860,11 @@ class IntegratedThreeJSApp {
       collisionSystem: this.collisionSystem,
       spawnSystem: this.spawnSystem ?? undefined,
       potionScatterSystem: this.potionScatterSystem ?? undefined,
+      waterSystem: this.waterSystem,
       updateSunPosition: () => this.updateSunPosition(),
       sunCycle: this.sunCycle,
+      setHelpersVisible: (visible: boolean) => this.debugState.helpers.forEach(h => { h.visible = visible }),
+      disableDebug: () => this.setDebugActive(false),
     })
     this.debugState.debugGUIManager.initialize()
     
@@ -1783,7 +1874,7 @@ class IntegratedThreeJSApp {
     // Enable performance monitoring
     performanceMonitor.enable()
     
-    logger.info(LogModule.SYSTEM, 'Debug mode enabled with tabbed GUI Manager')
+    logger.info(LogModule.SYSTEM, 'Debug editor enabled (F2 / Ctrl+Shift+D to toggle)')
   }
 
   private disableDebug(): void {
@@ -1880,7 +1971,17 @@ class IntegratedThreeJSApp {
     // Collision meshes are baked into a HeightmapCollider inside loadLevelModel()
     // for O(1) ground queries instead of per-frame raycasting.
     progress('Loading level model...')
-    const { collisionMeshes, visibleMeshes } = await ObjectLoader.loadLevelModel()
+    const { collisionMeshes, visibleMeshes, waterMeshes } = await ObjectLoader.loadLevelModel()
+
+    // Swimmable water: the open ocean plus any River/Water/Lake meshes in the level
+    this.waterSystem.register({
+      id: 'ocean',
+      kind: 'ocean',
+      surfaceY: OCEAN_LEVEL,
+      waveFn: (x, z) => this.oceanLODSystem?.getWaveOffset(x, z) ?? 0,
+    })
+    this.waterSystem.registerMeshes(waterMeshes, 'river')
+    this.playerController.setWaterSystem(this.waterSystem)
     // Register visible + collision meshes with camera so it doesn't clip through them
     const allLevelMeshes = [...visibleMeshes, ...collisionMeshes]
     if (allLevelMeshes.length > 0) {
@@ -2198,7 +2299,7 @@ class IntegratedThreeJSApp {
     document.body.appendChild(menuBtn)
     bindPress(menuBtn, () => {
       menuBtn.style.background = 'rgba(180,170,255,0.2)'
-      if (this.menuSystem) {
+      if (this.menuSystem && !this.itemPickupSystem?.isBusy()) {
         traceInputCommand({ source: 'touch', target: 'main', command: 'menu-event', result: 'executed' })
         this.menuSystem.toggle(this.getMenuStats())
       }
@@ -2238,7 +2339,7 @@ class IntegratedThreeJSApp {
     document.body.appendChild(invBtn)
     bindPress(invBtn, () => {
       invBtn.style.background = 'rgba(255,216,102,0.2)'
-      if (this.inventoryDisplay && !this.battleSystem?.isBattleActive()) {
+      if (this.inventoryDisplay && !this.battleSystem?.isBattleActive() && !this.itemPickupSystem?.isBusy()) {
         traceInputCommand({ source: 'touch', target: 'main', command: 'inventory', result: 'executed' })
         if (this.dialogueManager?.isDialogueActive()) {
           // Open/close vertical ring during dialogue
@@ -2321,9 +2422,6 @@ class IntegratedThreeJSApp {
     if (!this.gameplayInputEnabled) {
       return
     }
-    // Don't allow the pause overlay while inventory display is active —
-    // inventory already owns the frozen-world state and must close first.
-    if (this.inventoryDisplay?.isInventoryActive()) return
 
     const now = performance.now()
     if (now - this.lastPauseToggleTime < this.pauseToggleCooldownMs) {
@@ -2673,7 +2771,7 @@ class IntegratedThreeJSApp {
       })
       
       const waterMesh = new THREE.Mesh(geometry, material)
-      waterMesh.position.set(0, -2, 0)
+      waterMesh.position.set(0, OCEAN_LEVEL, 0)
       waterMesh.userData = { id: 'fallback-water', type: 'water' }
       this.scene.add(waterMesh)
       
@@ -2893,9 +2991,14 @@ void main() {
     // Keyboard shortcuts
     document.addEventListener('keydown', (event) => {
       this.setActiveInputMode('keyboard')
+      if (event.key === 'F2' && !event.repeat) {
+        event.preventDefault()
+        ;(window as any).toggleDebug()
+        return
+      }
       switch (event.key.toLowerCase()) {
         case 'd':
-          if (event.ctrlKey || event.metaKey) {
+          if ((event.ctrlKey || event.metaKey) && !event.repeat) {
             event.preventDefault()
             ;(window as any).toggleDebug()
           }
@@ -2926,6 +3029,7 @@ void main() {
           // M key — toggle Menu Event state
           if (
             !this.pauseOverlay.isVisible() &&
+            !this.itemPickupSystem?.isBusy() &&
             !this.dialogueManager?.isDialogueActive() &&
             !this.battleSystem?.isBattleActive() &&
             this.menuSystem
@@ -2935,10 +3039,21 @@ void main() {
             this.menuSystem.toggle(this.getMenuStats())
           }
           break
+        case 'q':
+        case 'r':
+          // Q — field ability menu; R — recast last field ability (battle handles its own Q)
+          if (!event.repeat && this.canUseFieldAbilities() && !(event.target instanceof HTMLInputElement)) {
+            event.preventDefault()
+            traceInputCommand({ source: 'keyboard', target: 'main', command: event.key.toLowerCase() === 'q' ? 'ability-menu' : 'ability-recast', result: 'executed' })
+            if (event.key.toLowerCase() === 'q') this.abilityRuntime!.openFieldMenu()
+            else this.abilityRuntime!.recastLast()
+          }
+          break
         case 'i':
           // I key — toggle Inventory (navigation mode); open/close during dialogue (dialogue mode)
           if (
             !this.pauseOverlay.isVisible() &&
+            !this.itemPickupSystem?.isBusy() &&
             !this.battleSystem?.isBattleActive() &&
             !this.menuSystem?.isMenuActive() &&
             this.inventoryDisplay
@@ -3374,16 +3489,9 @@ void main() {
       this.lastTime = currentTime
       this.frameCount++
       
-      // Skip game updates when paused (but still render)
+      // Global pause: top of the hierarchy. Nothing updates — not the world, menu,
+      // inventory, or playtime clock. Only the last frame is re-rendered.
       if (this.pauseManager.getPaused()) {
-        // When inventory is open, keep spinning items and updating camera
-        if (this.inventoryDisplay?.isInventoryActive()) {
-          this.inventoryDisplay.update(deltaTime)
-          this.playerController.updateTouchCamera()
-          this.cameraManager.update(deltaTime)
-        }
-        // Still render the scene even when paused — use the CameraManager's active camera
-        // so the view doesn't jump to the stale init-time PerspectiveCamera
         const pauseCamera = this.cameraManager.getCamera()
         if (this.retroPostProcessing) {
           this.retroPostProcessing.render(pauseCamera)
@@ -3400,10 +3508,15 @@ void main() {
       this.cameraManager.update(deltaTime)
       
       // Update player controller (physics, movement, collision)
-      // Suspended during Menu Event — avatar stays frozen in place
-      const inMenu = this.menuSystem?.isMenuActive() ?? false
+      // Menu / navigation inventory / item pickup: world simulation frozen, clock + UI keep running.
+      const inMenu = (this.menuSystem?.isMenuActive() ?? false) ||
+        (this.inventoryDisplay?.freezesWorld() ?? false) ||
+        (this.abilityRuntime?.freezesWorld() ?? false) ||
+        (this.itemPickupSystem?.isBusy() ?? false)
       if (!inMenu) {
         this.playerController.update(deltaTime)
+      } else if (this.inventoryDisplay?.freezesWorld()) {
+        this.playerController.updateTouchCamera()
       }
 
       // Update dominant light selection for the character shader
@@ -3416,7 +3529,7 @@ void main() {
       
       // Update collision system (gravity, collision resolution) - throttled for performance
       performanceMonitor.startCollisionCheck()
-      this.collisionSystem.updateDynamicObjects(deltaTime)
+      if (!inMenu) this.collisionSystem.updateDynamicObjects(deltaTime)
       performanceMonitor.endCollisionCheck()
       
       // Update animation system
@@ -3473,8 +3586,18 @@ void main() {
         if (this.spawnSystem && !inDialogue && !inBattle && !inMenu) {
           this.spawnSystem.update(deltaTime, this.playerController.getPosition())
         }
+        if (this.itemPickupSystem) {
+          const otherModal = inDialogue || inBattle ||
+            (this.menuSystem?.isMenuActive() ?? false) ||
+            (this.inventoryDisplay?.isInventoryActive() ?? false)
+          this.itemPickupSystem.update(deltaTime, !otherModal)
+        }
         if (this.menuSystem) {
           this.menuSystem.update(deltaTime)
+        }
+        if (this.abilityRuntime) {
+          const exploring = !inDialogue && !inBattle && !inMenu && !this.pauseManager.getPaused()
+          this.abilityRuntime.update(exploring ? deltaTime : 0, exploring)
         }
         if (this.inventoryDisplay?.isInventoryActive()) {
           this.inventoryDisplay.update(deltaTime)
@@ -3610,6 +3733,7 @@ void main() {
       input.confirmPressed ||
       input.actionPressed ||
       input.itemPressed ||
+      input.abilityPressed ||
       input.navigateY !== 0 ||
       input.navigateX !== 0
     )
@@ -3629,13 +3753,43 @@ void main() {
       confirmPressed: false,
       actionPressed: false,
       itemPressed: false,
+      abilityPressed: false,
       navigateY: 0,
       navigateX: 0,
     }
   }
 
+  /** Field abilities are usable only while freely exploring. */
+  private canUseFieldAbilities(): boolean {
+    return !!this.abilityRuntime &&
+      !this.abilityRuntime.isMenuOpen() &&
+      !this.pauseOverlay.isVisible() &&
+      !this.pauseManager.getPaused() &&
+      !this.itemPickupSystem?.isBusy() &&
+      !this.dialogueManager?.isDialogueActive() &&
+      !this.battleSystem?.isBattleActive() &&
+      !this.menuSystem?.isMenuActive() &&
+      !this.inventoryDisplay?.isInventoryActive()
+  }
+
   private handleModalGamepadInput(input: GamepadPlayerInput): boolean {
     let consumed = false
+
+    // Ability menu (field or battle) sits above every other modal
+    const abilityMenu = this.abilityRuntime?.menu
+    if (abilityMenu?.isOpen()) {
+      if (input.navigateY > 0) abilityMenu.handleNavigate(-1)
+      if (input.navigateY < 0) abilityMenu.handleNavigate(1)
+      if (input.navigateX !== 0) abilityMenu.handleCategory(input.navigateX > 0 ? 1 : -1)
+      if (input.confirmPressed || input.actionPressed) abilityMenu.confirm()
+      if (input.cancel || input.abilityPressed) abilityMenu.cancel()
+      return true
+    }
+
+    if (this.itemPickupSystem?.isBusy()) {
+      if (input.confirmPressed) this.itemPickupSystem.handleConfirmInput('gamepad')
+      return true
+    }
 
     // Inventory display (pauses world, so check first)
     if (this.inventoryDisplay?.isInventoryActive()) {
@@ -3654,6 +3808,7 @@ void main() {
       if (input.actionPressed) consumed = this.battleSystem.handleDirectActionInput('attack', 'gamepad') || consumed
       if (input.confirmPressed) consumed = this.battleSystem.handleDirectActionInput('guard', 'gamepad') || consumed
       if (input.itemPressed) consumed = this.battleSystem.handleDirectActionInput('item', 'gamepad') || consumed
+      if (input.abilityPressed) consumed = this.battleSystem.handleDirectActionInput('ability', 'gamepad') || consumed
       if (input.cancel) consumed = this.battleSystem.handleCancelInput('gamepad') || consumed
       return consumed
     }
@@ -3678,6 +3833,7 @@ void main() {
     this.dialogueManager?.setInputMode(mode)
     this.battleSystem?.setInputMode(mode)
     this.inventoryDisplay?.setInputMode(mode)
+    this.itemPickupSystem?.setInputMode(mode)
     this.refreshMobileControlState()
   }
 

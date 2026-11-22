@@ -1,0 +1,501 @@
+# Ability System
+
+Abilities are a **reusable interaction vocabulary**, not separate spell lists.
+The player learns a verb once, then finds new uses for it as the world gets more
+complex. The same verb can act on enemies in a battle and on the world in the field:
+
+```
+FROST
+│
+├── Battle context
+│   └── Apply ice damage to an enemy
+│
+└── Field context
+    └── Convert a water puddle into an ice pillar (a climbable platform)
+```
+
+In the field the player keeps asking: *Can I move this? Freeze this? Grow
+something here? Reveal something hidden? Change the terrain? Reach that platform?*
+
+Source: `src/systems/abilities/`.
+
+---
+
+## 1. Three layers
+
+| Layer | Loop | Purpose |
+|---|---|---|
+| **Combat** | Battle loop | Resolve encounters: damage, healing, buffs and debuffs, statuses, tactics. |
+| **Field** | Field loop | Manipulate the world: objects, terrain, traversal, discovery, NPCs, transport. |
+| **Shared** | Cross-loop | One verb that works in both loops, sometimes with a completely different effect. |
+
+The Shared layer is the important one. It is what turns two spell lists into a
+single vocabulary.
+
+---
+
+## 2. Naming policy
+
+Every ability has two names:
+
+* **`id`**: the stable verb (`frost`, `lift`, `mind-read`). Code, interactable
+  reactions, save data and console helpers all refer to the id. **Never rename it.**
+* **`name`**: a display name only. Some names are still open to change. They are
+  flagged with `nameStatus: 'placeholder'` and shown with a *name TBD* tag in the
+  menu. You can rename at runtime: `abilities.rename('ice-2', 'Glacier Lance')`.
+  The debug editor has the same feature under **Abilities › Catalog**.
+
+The hierarchy position (`path`), interaction families and core function are the
+design contract. Display names can change freely without breaking the system.
+In the tables below, *(TBD)* marks a placeholder name.
+
+---
+
+## 3. Hierarchy
+
+Each ability has **one home** (`path`). It may also be cross-listed elsewhere
+(`alsoListedUnder`). Healing, for example, lives in SHARED but also appears under
+COMBAT › Party maintenance.
+
+```
+ABILITIES
+│
+├── COMBAT  (battle loop)
+│   ├── Offense
+│   │   ├── Elemental damage
+│   │   ├── Single-target
+│   │   ├── Multi-target
+│   │   └── Physical / weapon-like
+│   ├── Defense
+│   │   ├── Protection
+│   │   ├── Resistance
+│   │   └── Buffs
+│   ├── Disruption
+│   │   ├── Status effects
+│   │   ├── Debuffs
+│   │   └── Resource draining
+│   ├── Party maintenance        (cross-listed from SHARED)
+│   │   ├── Healing
+│   │   ├── Status recovery
+│   │   └── Resurrection
+│   └── Summoning
+│       └── Earth · Water · Fire · Wind
+│
+├── FIELD  (field loop)
+│   ├── A. Object manipulation
+│   ├── B. Terrain transformation
+│   ├── C. Traversal
+│   ├── D. Discovery
+│   ├── E. Environmental control
+│   └── F. Transportation & encounters
+│
+└── SHARED  (cross-loop)
+    ├── Elemental interactions   (Type I: same identity, different function)
+    ├── Healing                  (Type II: same function)
+    ├── Status recovery          (Type II)
+    └── Context-dependent effects (defensive / status verbs with field uses)
+```
+
+The tree lives in `ABILITY_TAXONOMY` (`AbilityCatalog.ts`). The menu and the
+debug editor render directly from that data.
+
+### Elements
+
+There are four elements plus `neutral`: **earth, water, fire, wind**. The rules
+are:
+
+* **Opposed pairs** (earth ↔ wind and water ↔ fire) deal ×1.5 damage.
+* The **same element** deals ×0.5 damage.
+* An enemy's element comes from its id (`elementForId`).
+* Every elemental damage cast adds **+1 summon charge** for that element.
+
+---
+
+## 4. Field abilities
+
+Field abilities aim at the **nearest matching interactable in front of the
+player**. If an ability has no target it **misses**, and by default a miss costs
+no EP (`consumeOnMiss: false`).
+
+### A. Object manipulation
+These abilities change spatial relationships between objects. The environment
+itself stays the same.
+
+| Ability | Interaction | Puzzle function | Combat overlap |
+|---|---|---|---|
+| **Move** | Horizontal displacement | Push blocks and crates; throw switches | None |
+| **Lift** | Vertical displacement | Raise a heavy stone and walk beneath it | None |
+| **Carry** | Object transport | Pick up a light crate, then cast again to put it down (it can weigh down plates) | None |
+| **Catch** | Remote retrieval | Pull a distant item orb to the player | None |
+| **Pound** | Vertical compression | Drive a raised pillar into the ground | None |
+
+### B. Terrain transformation
+These abilities change **environmental state**: liquid becomes solid, water
+disappears, plants grow, structures are destroyed.
+
+| Ability | Interaction | Puzzle function | Combat overlap |
+|---|---|---|---|
+| **Growth** | Biological growth | Sprout becomes a climbable vine | **Yes** (Type I) |
+| **Frost** | Liquid → solid | Puddle becomes a walkable, climbable ice pillar | **Yes** (Type I) |
+| **Douse** | Water application | Put out fires; refill dry puddles | **Yes** (Type I) |
+| **Parch** | Liquid removal | Evaporate a puddle or melted ice | None |
+| **Burst** | Structural destruction | Blow apart cracked walls | None |
+| **Grind** | Structural destruction | Pulverise large boulders | None |
+| **Blaze** | Fire manipulation | Redirect an existing flame onto brambles, or melt ice | None. This is *not* the offensive Fire. |
+
+### C. Traversal
+These abilities change how the player moves.
+
+| Ability | Interaction | Puzzle function | Combat overlap |
+|---|---|---|---|
+| **Sand** *(TBD)* | Terrain immersion | Sink into sand: move faster, stay hidden, pass sand gates | None |
+| **Hover** | Altered locomotion | Lower gravity and a capped fall speed let you glide over gaps | None |
+| **Lash** | Anchor traversal | Tie a rope to an anchor post and cross the gap in an arc | None |
+
+### D. Discovery
+These abilities reveal information or hidden opportunities.
+
+| Ability | Interaction | Puzzle function | Combat overlap |
+|---|---|---|---|
+| **Reveal** | Perception | Temporarily show hidden interactables nearby | None |
+| **Mind Read** | Information extraction | Read the thoughts of a nearby NPC (`registerThoughts`) | None |
+| **Force** | Remote activation | Strike a distant switch, block or pillar | None. The field version is environmental. |
+
+### E. Environmental control
+These abilities clear or interrupt obstacles.
+
+| Ability | Interaction type | What changes | Combat overlap |
+|---|---|---|---|
+| **Whirlwind** | Dispersal | Leaf piles, weeds; blows item orbs toward the player | **Yes**, a wind attack (Type I) |
+| **Cyclone** | Clearing | Weeds and leaf piles around the player | None |
+| **Tremor** | Physical disturbance | Shakes blocks and crates loose; drops fruit from trees | None |
+| **Halt** | Temporal interruption | Stops a moving platform or object | Yes (contextual) |
+| **Cloak** | Visibility manipulation | Player turns translucent and hostiles ignore them | None |
+
+### F. Transportation & encounters
+These don't solve puzzles. They change the **cost, accessibility and efficiency**
+of exploration.
+
+| Ability | Effect |
+|---|---|
+| **Retreat** | Return to the area entrance (the retreat point) |
+| **Teleport** | Warp to a discovered (attuned) teleport pad; opens a destination list |
+| **Avoid** | Reduces hostile awareness range and the encounter trigger rate for a while |
+| **Scoop** *(TBD)* | Dig a soft-ground spot to uncover a hidden item |
+
+---
+
+## 5. Combat abilities
+
+Battle abilities are reached through the **ABL ✨** battle action (`Q` / gamepad
+`RB`). Each cast takes the player's turn, and the enemy acts afterwards.
+
+### A. Direct damage
+| Subcategory | Abilities |
+|---|---|
+| Elemental (series) | Quake → Earthquake *(TBD)* · Ice → Ice Horn *(TBD)* · Fire → Flare *(TBD)* · Spark → Plasma *(TBD)* |
+| Single-target | Spire, Sky Blade *(TBD)* |
+| Multi-target | Supernova *(TBD)*, plus the Type I Whirlwind |
+| Physical / weapon-like | Thorn Strike *(TBD)* |
+
+### B. Defense & enhancement
+| Subcategory | Ability | Effect |
+|---|---|---|
+| Defense enhancement | Protect / Protect Aura | Defense +1 / +2 stages for 4 turns |
+| Resistance enhancement | Resist / Resist Aura | Elemental resistance +1 / +2 stages |
+| Offensive enhancement | Impact / High Impact | Attack +1 / +2 stages |
+| Protection | Guard | Halves the next incoming hit (`shielded`) |
+| Special defense | Ward | Blocks the next negative status (`warded`) |
+
+The defense and enhancement display names are currently placeholders.
+
+### C. Enemy weakening & disruption
+| Ability | Effect |
+|---|---|
+| Debilitate | Enemy defense −1 stage |
+| Weaken | Enemy resistance −1 stage |
+| Drain | Damage, and absorb HP |
+| Ability Drain *(TBD)* | Steal EP |
+| Bind | Restrict actions (enemy may lose its turn) |
+| Sleep | Incapacitate. A hit can wake the target. (Shared, see §6.) |
+| Delude | Impair accuracy (40% miss chance) |
+| Stun | Prevent action for a turn |
+| Confuse | Enemy may hit itself |
+| Venom | Inflict poison |
+
+### D. Status recovery & resurrection
+Restore, Cure Poison and Revive are **cross-loop**. They live in SHARED and are
+cross-listed here (see §6).
+
+### E. Summoning
+Summons are not EP spells. They spend **3 elemental charges**, and you earn
+charges by casting elemental damage of that element. This is a strategic layer
+that has nothing to do with field puzzles.
+
+| Element | Summon *(all TBD)* |
+|---|---|
+| Earth | Titan |
+| Water | Leviathan |
+| Fire | Phoenix |
+| Wind | Thunderbird |
+
+### Status & stage rules (`StatusEffects.ts`)
+* **Stages** are attack, defense and resist. Each is clamped to ±3, and each stage
+  scales by ×1.25.
+* **Statuses** are poison, sleep, stun, bind, confuse, delude, shielded and warded.
+  Each lasts a set number of turns and ticks down at the end of every round.
+* **Poison** carries into the field. It deals 1 HP every 4 s (`fieldPoisonInterval`)
+  and never drops HP below 1.
+* Enemies can also inflict statuses on the player (`enemyAfflictChance`).
+* Leaving a battle clears the battle-only statuses and stages.
+
+---
+
+## 6. Shared (cross-loop) abilities
+
+### Type I — same ability, different function
+The ability keeps its elemental identity, but what it does depends on the
+context.
+
+| Ability | Battle function | Field function |
+|---|---|---|
+| Growth | Earth damage (lashing roots) | Grow a sprout into a climbable vine |
+| Frost | Ice damage | Freeze a puddle into an ice pillar |
+| Douse | Water damage | Extinguish flames; refill dry basins |
+| Whirlwind | Wind damage to all enemies | Disperse leaves and clear weeds |
+
+**Context-dependent** (defensive or status verbs with a field use):
+
+| Ability | Battle | Field |
+|---|---|---|
+| Sleep | Put an enemy to sleep | Put a nearby NPC to sleep and slip past patrols |
+| Halt | Freeze an enemy in time for a turn | Stop a moving object |
+
+### Type II — same ability, same function
+The function doesn't change. Only the context in which the player needs it does.
+Together these abilities form the **party maintenance** subsystem:
+
+1. Restore HP.
+2. Remove negative conditions.
+3. Restore party availability after incapacitation.
+
+| Ability | Battle | Field |
+|---|---|---|
+| Cure | Restore HP | Restore HP |
+| Ply *(TBD)* | Restore a percentage of HP | Restore a percentage of HP |
+| Wish *(TBD)* | Restore party HP | Restore party HP |
+| Revive | Resurrect an ally | Resurrect an ally |
+| Cure Poison | Remove poison | Remove poison |
+| Restore *(TBD)* | Remove disabling conditions | Remove disabling conditions |
+
+Items use the same pipeline. Antidote applies `cure:poison`, and Ether restores
+EP. See `ITEM_SYSTEM.md`.
+
+### Type III — field only
+Move, Lift, Carry, Catch, Pound, Reveal, Mind Read, Force, Blaze, Burst, Grind,
+Sand, Hover, Lash, Parch, Scoop, Cyclone, Tremor, Cloak, Teleport, Retreat and
+Avoid. Growth's field expression also belongs here. Whirlwind and Frost are
+Type I abilities and should not be confused with the field-only verbs.
+
+The `overlap` field records the type: `context-shift` (Type I),
+`same-function` (Type II), `field-only` (Type III) or `battle-only`.
+
+---
+
+## 7. Cross-loop matrix
+
+| Functional category | Field | Battle | Overlap |
+|---|---|---|---|
+| Object manipulation | Yes | No | None |
+| Terrain modification | Yes | Sometimes | Partial |
+| Elemental interaction | Yes | Yes | Strong |
+| Environmental discovery | Yes | No | None |
+| NPC interaction | Yes | No | None |
+| Traversal | Yes | No | None |
+| Transportation | Yes | No | None |
+| Encounter management | Yes | No | None |
+| Single-target healing | Yes | Yes | Strong |
+| Group healing | Yes | Yes | Strong |
+| Status recovery | Yes | Yes | Strong |
+| Resurrection | Yes | Yes | Strong |
+| Offensive damage | No\* | Yes | Partial |
+| Buffs and debuffs | No | Yes | None |
+| Summoning | No | Yes | None |
+
+\* The field expressions of elemental verbs are environmental. They don't damage
+anything.
+
+## 8. Interaction families
+
+`families` tags describe the vocabulary. They are **not** mutually exclusive.
+Whirlwind, for example, is both `destroy` and `offense`.
+
+| Family | Meaning | Abilities |
+|---|---|---|
+| **Transform** | Change the state of something | Frost, Douse, Growth, Parch, Blaze |
+| **Manipulate** | Change position or configuration | Move, Lift, Carry, Catch, Pound, Tremor |
+| **Traverse** | Change movement possibilities | Sand, Hover, Lash, Retreat, Teleport |
+| **Perceive** | Acquire hidden information | Reveal, Mind Read |
+| **Destroy / interrupt** | Remove obstacles, interrupt processes | Burst, Grind, Cyclone, Whirlwind, Halt, Force |
+| **Sustain** | Maintain the party | Cure, Ply, Wish, Revive, Restore, Cure Poison |
+
+Combat-side tags: `offense`, `enhance`, `disrupt`, `summon`.
+
+---
+
+## 9. Architecture
+
+```
+src/systems/abilities/
+├── AbilityTypes.ts        Types: AbilityDefinition, expressions, effects, families, overlap
+├── AbilityCatalog.ts      ABILITY_TAXONOMY + ABILITY_DEFINITIONS (single data source)
+├── StatusEffects.ts       CombatantStatus: stages, statuses, durations, labels
+├── FieldInteractables.ts  INTERACTABLE_KINDS (state machines) + FieldInteractableSystem
+├── AbilitySystem.ts       Learned set, EP, charges, battle math, field casting, timed effects
+├── AbilityMenu.ts         Shared battle/field menu (categories × subcategories)
+├── AbilityHUD.ts          EP/status chip, toasts, contextual hint
+└── AbilityRuntime.ts      Composition root: wires systems, FieldServices, debug panel, window helpers
+```
+
+* **`AbilitySystem` is engine-agnostic.** In battle it receives a
+  `BattleAbilityContext` from BattleSystem. In the field it talks to the world
+  only through the `FieldServices` interface, which covers player position and
+  facing, HP, modifiers, NPCs, concealment, the retreat point, sand detection,
+  VFX and the destination picker.
+* **`AbilityRuntime`** is the only file that knows about the concrete game
+  systems: PlayerController, PlayerStatsSystem, NPCAISystem, BattleSystem,
+  CollisionSystem, ClimbSystem and WaterSystem. `main.ts` constructs it once,
+  after the inventory has been wired up.
+* **Integration points:**
+  * `BattleSystem.setAbilitySystem` and `setEncounterModifiers`.
+  * `PlayerController.setAbilityModifiers`: speed, gravity, maximum fall speed,
+    sink offset and opacity.
+  * `NPCAISystem.setAwarenessMultiplier` and `sleepNPC`.
+  * `InventoryDisplay.setItemEffectHook`.
+* **Persistence:** the learned set is saved in
+  `localStorage['island-crisis.abilities.v1']`. `learnAllOnStart` is `true`
+  during development.
+
+### Resources
+* **EP** (ability points). Default maximum is 30, regenerating at
+  0.5 EP/s in the field. Ether items restore EP.
+* **Elemental charges** (summons only). Maximum 4 per element, and a summon
+  needs 3.
+
+### Field interactables
+Each interactable kind is a small **state machine**. Each state has a mesh
+builder and an optional collider. Each verb is a *reaction*, optionally limited
+to certain states (`from`). Colliders are registered with CollisionSystem (and
+with ClimbSystem when climbable), so a frozen puddle or a grown vine becomes real
+ground the player can stand on or climb.
+
+| Kind | States | Verbs |
+|---|---|---|
+| puddle | water / ice / dry | frost, parch, douse, blaze |
+| fire | burning / out | douse, blaze |
+| brambles | intact / burning / ash | (target of blaze) |
+| sprout | sprout / vine | growth |
+| cracked-wall | intact / rubble | burst |
+| boulder | whole / dust | grind |
+| heavy-stone | grounded / raised | lift |
+| block | idle | move, force, tremor |
+| crate | resting / carried | carry, move, tremor |
+| pillar | raised / sunk | pound, force |
+| item-orb | floating / taken | catch, whirlwind |
+| pressure-plate | up / down | (triggered by blocks and crates) |
+| switch | off / on | force, move |
+| gate | closed / open | (opened by linked plates and switches) |
+| shaky-tree | laden / shaken | tremor |
+| leaf-pile | pile / scattered | whirlwind, cyclone |
+| weeds | overgrown / cleared | cyclone, whirlwind |
+| mover | moving / halted | halt |
+| lash-anchor | bare / tied | lash |
+| sand-patch / sand-gate | — | (Sand traversal) |
+| teleport-pad | dormant / attuned | (Teleport destinations) |
+| dig-spot | soft / dug | scoop |
+
+Authoring example:
+
+```ts
+fieldInteractables.spawn({ kind: 'puddle', x: 12, z: -40 })
+fieldInteractables.spawn({ kind: 'dig-spot', x: 14, z: -38, hidden: true, data: { item: 'ether', qty: 1 } })
+fieldInteractables.spawn({ kind: 'gate', id: 'g1', x: 20, z: -40 })
+fieldInteractables.spawn({ kind: 'pressure-plate', x: 18, z: -44, data: { opens: 'g1' } })
+fieldInteractables.spawn({ kind: 'lash-anchor', id: 'a1', x: 0, z: -30, data: { link: 'a2' } })
+fieldInteractables.spawn({ kind: 'weeds', x: 4, z: -32, data: { hides: 'secret-orb' } })
+```
+
+---
+
+## 10. Controls
+
+| Input | Field | Battle |
+|---|---|---|
+| `Q` / gamepad `RB` | Open the ability menu | ABL action: open the ability menu |
+| `R` | Re-cast the last field ability | — |
+| Menu: `W` / `S` | Select ability | Select ability |
+| Menu: `A` / `D` | Switch category | Switch category |
+| Menu: `Enter` / `Space` / `J` | Cast | Cast |
+| Menu: `Esc` / `L` / `Q` / `Backspace` | Close | Close |
+
+The menu only shows categories that make sense in the current context. Battle
+hides FIELD, the field hides COMBAT, and SHARED is always listed. Abilities that
+can't be used are greyed out, and the footer gives the reason. The footer also
+shows **both** of a verb's expressions, so the player learns the cross-loop
+vocabulary. When the player faces an interactable, the HUD hints at it, for
+example `Puddle: ❄️ Frost → freeze into a pillar`.
+
+While the player is swimming, only Sustain abilities, Reveal and Retreat can be
+used.
+
+---
+
+## 11. Debug & console
+
+The debug editor has an **Abilities ✨** panel (right edge) with three sections:
+
+* **Resources & Rules**: the config sliders, EP, charges and beach (sand)
+  settings, plus print config.
+* **Catalog**: pick an ability, rename it, cast, learn, forget, learn all, reset,
+  open the menu, print state and print the catalog.
+* **Field Interactables**: spawn or clear the test course, set the retreat
+  point, print the specs.
+
+Console:
+
+```js
+listAbilities()                 // table of every ability with path, overlap and cost
+castAbility('frost')            // casts in battle when a battle is active, otherwise in the field
+spawnAbilityTestCourse()        // spawns a course with one puzzle per verb in front of the player
+clearAbilityTestCourse()
+abilities.printState()
+fieldInteractables.all()
+```
+
+---
+
+## 12. Extending
+
+**New ability.** Add a definition to `ABILITY_DEFINITIONS`, or call
+`abilities.registerDefinition(def)` at runtime:
+
+```ts
+{
+  id: 'tide', name: 'Tide', nameStatus: 'placeholder', icon: '🌊', element: 'water',
+  path: ['shared', 'elemental'], alsoListedUnder: [['field', 'terrain']],
+  families: ['transform', 'offense'], overlap: 'context-shift', cost: 5,
+  description: 'Commands the water level.',
+  battle: { target: 'all-enemies', effects: [{ kind: 'damage', power: 9, element: 'water' }], summary: 'Water damage to all.' },
+  field:  { target: 'interactable', range: 8, summary: 'Raise or lower a pool.' },
+}
+```
+
+* Field expressions with `target: 'interactable'` work automatically. They
+  dispatch to whatever interactable kind declares a reaction for the verb id.
+* Self or area field effects (timed buffs, transport) need a `case` in
+  `AbilitySystem.castInField`.
+
+**New interactable kind.** Add an entry to `INTERACTABLE_KINDS` with `label`,
+`initial`, `states` (with `build` and an optional `collider`) and `reactions`
+keyed by verb id. Existing verbs pick up the new puzzle with no changes to the
+ability code. This is the core benefit of the vocabulary design.

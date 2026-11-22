@@ -11,6 +11,7 @@ import type { NPCSystem } from './NPCSystem'
 import type { ObjectManager } from './ObjectManager'
 import type { ClimbSystem } from './ClimbSystem'
 import type { SoundSystem } from './SoundSystem'
+import type { WaterSystem } from './WaterSystem'
 
 // ============================================================================
 // PLAYER CONFIGURATION
@@ -33,6 +34,26 @@ export interface PlayerConfig {
   groundCheckDistance: number
   friction: number
   airResistance: number
+
+  // Swimming / floating
+  swimSpeed: number
+  swimFastSpeed: number
+  /** Water depth (mean surface − terrain) needed to start swimming. */
+  swimEnterDepth: number
+  /** Below this depth the player stands up and wades out (hysteresis). */
+  swimExitDepth: number
+  /** How far the feet hang below the surface while floating. */
+  swimFloatDepth: number
+  /** Spring stiffness pulling the body to the float height. */
+  buoyancy: number
+
+  // Wall blocking / push
+  /** Rise/run above which terrain ahead counts as a wall (1.2 ≈ 50°). */
+  maxWalkableSlope: number
+  /** Any rise above this within the probe distance is a wall. */
+  maxStepHeight: number
+  /** dot(moveDir, intoWall) needed to play the push animation. */
+  pushMinFacing: number
 }
 
 export interface PlayerState {
@@ -43,6 +64,8 @@ export interface PlayerState {
   isMoving: boolean
   isRunning: boolean
   isSprinting: boolean
+  isSwimming: boolean
+  isPushing: boolean
 }
 
 export interface PlayerInput {
@@ -93,6 +116,15 @@ export class PlayerController {
   // Footstep timing
   private footstepTimer: number = 0
 
+  // Water / swimming
+  private waterSystem: WaterSystem | null = null
+  private swimClock: number = 0
+
+  // Wall push — normal points out of the wall (XZ only)
+  private wallNormal = new THREE.Vector3()
+  private pushTimer: number = 0
+  private readonly PUSH_ENGAGE_TIME = 0.05
+
   // Pose cycling
   private currentPoseIndex: number = -1 // -1 = rest pose
   private restPoseQuaternions: Map<string, THREE.Quaternion> = new Map()
@@ -114,6 +146,7 @@ export class PlayerController {
   // Dialogue manager (optional — set after construction for contextual action)
   private dialogueManager: DialogueManager | null = null
   private battleManager: BattleSystem | null = null
+  private pickupManager: { handleActionButton(source: InputTraceSource): boolean } | null = null
   // Guard to prevent repeated action triggers while button is held
   private actionConsumedThisPress: boolean = false
   private attackConsumedThisPress: boolean = false
@@ -223,6 +256,15 @@ export class PlayerController {
       groundCheckDistance: 0.3,  // Distance below feet to check for ground
       friction: 0.8,
       airResistance: 0.95,
+      swimSpeed: 2.4,
+      swimFastSpeed: 4.0,
+      swimEnterDepth: 1.3,
+      swimExitDepth: 1.0,
+      swimFloatDepth: 1.35,
+      buoyancy: 6.0,
+      maxWalkableSlope: 1.2,
+      maxStepHeight: 0.7,
+      pushMinFacing: 0.7,
       ...config
     }
     
@@ -236,7 +278,9 @@ export class PlayerController {
       canJump: true,
       isMoving: false,
       isRunning: false,
-      isSprinting: false
+      isSprinting: false,
+      isSwimming: false,
+      isPushing: false
     }
     
     // Initialize input
@@ -935,7 +979,7 @@ export class PlayerController {
     if (!(target instanceof Element)) return true
 
     return !target.closest(
-      '#dialogue-overlay, #battle-overlay, #mobile-start-btn, #mobile-jump-btn, #mobile-ranged-btn, button'
+      '#dialogue-overlay, #battle-overlay, #debug-editor, #mobile-start-btn, #mobile-jump-btn, #mobile-ranged-btn, button'
     )
   }
 
@@ -1002,7 +1046,7 @@ export class PlayerController {
     if (!this.mesh) return
     
     // Footstep SFX — triggered at an interval that matches walk/run/sprint animation speed
-    if (this.state.isMoving && this.state.onGround && this.soundSystem) {
+    if (this.state.isMoving && this.state.onGround && !this.state.isSwimming && !this.state.isPushing && this.soundSystem) {
       this.footstepTimer -= deltaTime
       if (this.footstepTimer <= 0) {
         const kind = this.state.isSprinting ? 'sprint' : this.state.isRunning ? 'run' : 'walk'
@@ -1034,6 +1078,9 @@ export class PlayerController {
       }
       if (!consumed && this.dialogueManager) {
         consumed = this.dialogueManager.handleActionButton(source)
+      }
+      if (!consumed && this.pickupManager) {
+        consumed = this.pickupManager.handleActionButton(source)
       }
       traceInputCommand({
         source,
@@ -1205,7 +1252,8 @@ export class PlayerController {
       }
       // Upgrade to sprint speed once sprintTimer has matured
       if (this.state.isSprinting) baseSpeed = this.config.sprintSpeed
-      const speed = baseSpeed * inputMagnitude // Scale by analog input magnitude
+      if (this.state.isSwimming) baseSpeed = this.input.run ? this.config.swimFastSpeed : this.config.swimSpeed
+      const speed = baseSpeed * inputMagnitude * this.abilityMods.speedScale // Scale by analog input magnitude
       const movement = moveDirection.multiplyScalar(speed) // Don't multiply by deltaTime yet
       
       // Apply horizontal movement (velocity in units/second)
@@ -1214,7 +1262,7 @@ export class PlayerController {
       this.state.isMoving = true
       this.state.isRunning = navigating ? navigationDistance > 1.1 : this.input.run
       // Advance sprint timer when running; transition after SPRINT_THRESHOLD seconds
-      if (this.state.isRunning) {
+      if (this.state.isRunning && !this.state.isSwimming) {
         this.sprintTimer += deltaTime
         this.state.isSprinting = this.sprintTimer >= this.SPRINT_THRESHOLD
       } else {
@@ -1240,7 +1288,7 @@ export class PlayerController {
     
     // Auto-jump at ledges — fires when the player is running and the ground
     // drops away ahead of them (no key press required).
-    if (this.state.isRunning && this.state.onGround && this.state.canJump) {
+    if (this.state.isRunning && this.state.onGround && this.state.canJump && !this.state.isSwimming) {
       const hSpeed = Math.sqrt(this.state.velocity.x ** 2 + this.state.velocity.z ** 2)
       if (hSpeed > 0.1) {
         const lookAheadDist = 0.9
@@ -1263,9 +1311,20 @@ export class PlayerController {
   }
 
   private updatePhysics(deltaTime: number): void {
+    this.updateWaterState()
+    if (this.state.isSwimming) {
+      this.updateSwimPhysics(deltaTime)
+      return
+    }
+
+    // Stop at walls / steep faces before integrating (also drives the push anim)
+    this.applyWallBlocking(deltaTime)
+
     // Apply gravity
     if (!this.state.onGround) { // Only apply gravity if not on ground
-      this.state.velocity.y -= this.config.gravity * deltaTime
+      this.state.velocity.y -= this.config.gravity * this.abilityMods.gravityScale * deltaTime
+      // Hover caps descent speed
+      if (this.state.velocity.y < -this.abilityMods.maxFallSpeed) this.state.velocity.y = -this.abilityMods.maxFallSpeed
     }
     
     // Apply air resistance
@@ -1278,7 +1337,43 @@ export class PlayerController {
     this._tempNewPosition.copy(this.state.position).addScaledVector(this.state.velocity, deltaTime)
     
     // Check collision
-    const collision = this.collisionSystem.checkCollision('player', this._tempNewPosition)
+    let collision = this.collisionSystem.checkCollision('player', this._tempNewPosition)
+
+    // The capsule's side samples treat steep heightmap "ramps" (walls, trees,
+    // buildings baked into the level heightmap) as ground and pop the player
+    // on top. Detect that lift and treat it as a wall: slide, else stay put.
+    if (collision.hasCollision && this.isSideStepUp(collision.correctedPosition, this._tempNewPosition)) {
+      const dx = this._tempNewPosition.x - this.state.position.x
+      const dz = this._tempNewPosition.z - this.state.position.z
+      const len = Math.hypot(dx, dz)
+      const dirX = len > 1e-5 ? dx / len : 0
+      const dirZ = len > 1e-5 ? dz / len : 0
+      const n = this.estimateWallNormal(this._tempNewPosition.x, this._tempNewPosition.z, dirX, dirZ)
+      // Zero-length move = already blocked by applyWallBlocking this frame; it owns the push timer.
+      if (len > 1e-5) this.registerWallContact(n.x, n.z, deltaTime, dirX, dirZ)
+
+      const into = this.state.velocity.x * n.x + this.state.velocity.z * n.z
+      if (into < 0) {
+        this.state.velocity.x -= into * n.x
+        this.state.velocity.z -= into * n.z
+      }
+      // Retry with the slide velocity; if that also climbs, don't move horizontally.
+      this._tempNewPosition.copy(this.state.position).addScaledVector(this.state.velocity, deltaTime)
+      collision = this.collisionSystem.checkCollision('player', this._tempNewPosition)
+      if (collision.hasCollision && this.isSideStepUp(collision.correctedPosition, this._tempNewPosition)) {
+        this.state.velocity.x = 0
+        this.state.velocity.z = 0
+        this._tempNewPosition.set(this.state.position.x, this._tempNewPosition.y, this.state.position.z)
+        collision = this.collisionSystem.checkCollision('player', this._tempNewPosition)
+        if (collision.hasCollision && this.isSideStepUp(collision.correctedPosition, this._tempNewPosition)) {
+          // Already wedged against the face: hold height instead of popping up.
+          collision.correctedPosition.y = Math.max(
+            this._tempNewPosition.y,
+            this.collisionSystem.getGroundHeight(this._tempNewPosition.x, this._tempNewPosition.z) + this.config.height * 0.5
+          )
+        }
+      }
+    }
     
     // Debug: Log collision results occasionally (disabled)
     // if (Math.random() < 0.01 && collision.hasCollision) { // 1% chance and only when collision happens
@@ -1288,6 +1383,11 @@ export class PlayerController {
     if (collision.hasCollision) {
       // Handle collision
       this.state.position.copy(collision.correctedPosition)
+
+      // Horizontal push-out from AABB walls counts as pushing against a flat wall
+      if (Math.abs(collision.normal.y) < 0.3) {
+        this.registerWallContact(collision.normal.x, collision.normal.z, deltaTime)
+      }
 
       // Ground contact from collision normal (lenient threshold for uneven terrain)
       const isGroundCollision = collision.normal.y > 0.2
@@ -1328,6 +1428,172 @@ export class PlayerController {
     this.collisionVolume.position.copy(this.state.position)
   }
 
+  // ==========================================================================
+  // WATER / SWIMMING
+  // ==========================================================================
+
+  private updateWaterState(): void {
+    if (!this.waterSystem) {
+      this.state.isSwimming = false
+      return
+    }
+    const { x, z } = this.state.position
+    const water = this.waterSystem.sample(x, z)
+    if (!water) {
+      this.state.isSwimming = false
+      return
+    }
+
+    const terrain = this.collisionSystem.getSeabedHeight(x, z)
+    const depth = water.meanY - terrain
+    const feetY = this.state.position.y - this.config.height * 0.5
+
+    if (this.state.isSwimming) {
+      if (depth < this.config.swimExitDepth) this.state.isSwimming = false
+    } else if (depth > this.config.swimEnterDepth && feetY < water.meanY + 0.3) {
+      this.state.isSwimming = true
+      this.state.isSprinting = false
+      this.sprintTimer = 0
+      this.state.velocity.y *= 0.3 // splash damping
+    }
+  }
+
+  private updateSwimPhysics(deltaTime: number): void {
+    const water = this.waterSystem?.sample(this.state.position.x, this.state.position.z)
+    this.swimClock += deltaTime
+    this.state.onGround = false
+    this.state.canJump = false
+    this.pushTimer = 0
+    this.state.isPushing = false
+
+    if (water) {
+      const bob = this.state.isMoving ? 0 : this.waterSystem!.bobOffset(this.swimClock)
+      const targetCenterY = water.surfaceY + bob - this.config.swimFloatDepth + this.config.height * 0.5
+      const error = targetCenterY - this.state.position.y
+      // Critically-damped-ish spring toward float height
+      this.state.velocity.y += (error * this.config.buoyancy * this.config.buoyancy * 0.25 - this.state.velocity.y * this.config.buoyancy) * deltaTime
+      this.state.velocity.y = THREE.MathUtils.clamp(this.state.velocity.y, -6, 6)
+    }
+
+    // Water drag on horizontal motion when there's no input
+    if (!this.state.isMoving) {
+      const drag = Math.exp(-3 * deltaTime)
+      this.state.velocity.x *= drag
+      this.state.velocity.z *= drag
+    }
+
+    this._tempNewPosition.copy(this.state.position).addScaledVector(this.state.velocity, deltaTime)
+    // The ocean surface is a walkable floor for everyone else — let the swimmer sink below it.
+    const collision = this.collisionSystem.withoutOceanFloor(
+      () => this.collisionSystem.checkCollision('player', this._tempNewPosition)
+    )
+    if (collision.hasCollision) {
+      this.state.position.copy(collision.correctedPosition)
+      if (collision.normal.y > 0.2 && this.state.velocity.y < 0) this.state.velocity.y = 0
+    } else {
+      this.state.position.copy(this._tempNewPosition)
+    }
+    this.collisionVolume.position.copy(this.state.position)
+  }
+
+  // ==========================================================================
+  // WALL BLOCKING / PUSH
+  // ==========================================================================
+
+  /**
+   * The level collider is a baked heightmap, so walls and trees appear as very
+   * steep ramps. Probe the terrain just ahead: if it rises faster than a
+   * walkable slope (or higher than a step), cancel the into-wall velocity so the
+   * player slides along it instead of climbing onto rooftops/canopies.
+   */
+  private applyWallBlocking(deltaTime: number): void {
+    const vx = this.state.velocity.x
+    const vz = this.state.velocity.z
+    const hSpeed = Math.hypot(vx, vz)
+    if (!this.state.onGround || !this.state.isMoving || hSpeed < 0.1) {
+      this.decayPush(deltaTime)
+      return
+    }
+
+    const dirX = vx / hSpeed
+    const dirZ = vz / hSpeed
+    const probe = this.config.radius + 0.15
+    const px = this.state.position.x + dirX * probe
+    const pz = this.state.position.z + dirZ * probe
+    const feetY = this.state.position.y - this.config.height * 0.5
+    const rise = this.collisionSystem.getGroundHeight(px, pz) - feetY
+
+    const isWall = rise > this.config.maxStepHeight ||
+      (rise > 0.25 && rise / probe > this.config.maxWalkableSlope)
+    if (!isWall) {
+      this.decayPush(deltaTime)
+      return
+    }
+
+    const { x: nx, z: nz } = this.estimateWallNormal(px, pz, dirX, dirZ)
+
+    // Remove the component of velocity going into the wall (slide along it)
+    const into = vx * nx + vz * nz
+    if (into < 0) {
+      this.state.velocity.x -= into * nx
+      this.state.velocity.z -= into * nz
+    }
+    this.registerWallContact(nx, nz, deltaTime, dirX, dirZ)
+  }
+
+  /** True when a ground correction lifted the capsule above what the ground under its centre allows. */
+  private isSideStepUp(corrected: THREE.Vector3, candidate: THREE.Vector3): boolean {
+    const lift = corrected.y - candidate.y
+    if (lift <= 0.01) return false
+    const centreY = this.collisionSystem.getGroundHeight(candidate.x, candidate.z) + this.config.height * 0.5
+    return corrected.y > Math.max(candidate.y, centreY) + 0.05
+  }
+
+  private _wallNormal = new THREE.Vector3()
+
+  /** Horizontal wall normal from the terrain gradient (falls back to -moveDir). */
+  private estimateWallNormal(px: number, pz: number, dirX: number, dirZ: number): THREE.Vector3 {
+    const e = 0.25
+    const gx = this.collisionSystem.getGroundHeight(px + e, pz) - this.collisionSystem.getGroundHeight(px - e, pz)
+    const gz = this.collisionSystem.getGroundHeight(px, pz + e) - this.collisionSystem.getGroundHeight(px, pz - e)
+    const len = Math.hypot(gx, gz)
+    if (len > 1e-4 && (-gx * dirX - gz * dirZ) / len < 0) {
+      return this._wallNormal.set(-gx / len, 0, -gz / len)
+    }
+    return this._wallNormal.set(-dirX, 0, -dirZ)
+  }
+
+  /** Record a wall contact; pushing engages after a short, head-on hold. */
+  private registerWallContact(nx: number, nz: number, deltaTime: number, dirX?: number, dirZ?: number): void {
+    const len = Math.hypot(nx, nz)
+    if (len < 1e-4 || !this.state.isMoving || !this.state.onGround) {
+      this.decayPush(deltaTime)
+      return
+    }
+    nx /= len
+    nz /= len
+    if (dirX === undefined || dirZ === undefined) {
+      // Use the intended (input) direction — physical velocity was already clipped
+      const h = Math.hypot(this.state.velocity.x, this.state.velocity.z)
+      const facing = this.mesh ? this.mesh.rotation.y : 0
+      dirX = h > 0.1 ? this.state.velocity.x / h : Math.sin(facing)
+      dirZ = h > 0.1 ? this.state.velocity.z / h : Math.cos(facing)
+    }
+    const headOn = -(dirX * nx + dirZ * nz)
+    if (headOn >= this.config.pushMinFacing) {
+      this.wallNormal.set(nx, 0, nz)
+      this.pushTimer = Math.min(this.pushTimer + Math.max(0, deltaTime), this.PUSH_ENGAGE_TIME * 2)
+      this.state.isPushing = this.pushTimer >= this.PUSH_ENGAGE_TIME
+    } else {
+      this.decayPush(deltaTime)
+    }
+  }
+
+  private decayPush(deltaTime: number): void {
+    this.pushTimer = Math.min(this.PUSH_ENGAGE_TIME * 2, Math.max(0, this.pushTimer - Math.max(0, deltaTime) * 2))
+    if (this.pushTimer < this.PUSH_ENGAGE_TIME * 0.5) this.state.isPushing = false
+  }
+
   private updateVisuals(): void {
     if (!this.mesh) return // Guard against uninitialized mesh
 
@@ -1349,7 +1615,7 @@ export class PlayerController {
     // so capsuleBottom = ground level = correct mesh origin placement.
     this.mesh.position.set(
       this.state.position.x,
-      this.state.position.y - this.config.height / 2 - this.meshGroundOffset,
+      this.state.position.y - this.config.height / 2 - this.meshGroundOffset - this.abilityMods.sinkOffset,
       this.state.position.z,
     )
 
@@ -1366,9 +1632,11 @@ export class PlayerController {
       if (toTarget.lengthSq() > 0.0001) {
         this.mesh.rotation.y = Math.atan2(toTarget.x, toTarget.z)
       }
-    } else if (horizontalSpeed > 0.5) {
-      // Calculate target yaw from velocity direction
-      const targetYaw = Math.atan2(vx, vz)
+    } else if (this.state.isPushing || horizontalSpeed > 0.5) {
+      // Face into the wall while pushing, otherwise along the velocity
+      const targetYaw = this.state.isPushing
+        ? Math.atan2(-this.wallNormal.x, -this.wallNormal.z)
+        : Math.atan2(vx, vz)
       // Smoothly interpolate current rotation toward target
       let currentYaw = this.mesh.rotation.y
       // Shortest-arc delta
@@ -1512,6 +1780,44 @@ export class PlayerController {
     return this.state.isRunning
   }
 
+  public isSwimming(): boolean {
+    return this.state.isSwimming
+  }
+
+  public isPushing(): boolean {
+    return this.state.isPushing
+  }
+
+  /** Movement/visual modifiers driven by field abilities (Hover, Sand, Cloak). */
+  private abilityMods = { gravityScale: 1, maxFallSpeed: Infinity, speedScale: 1, sinkOffset: 0, opacity: 1 }
+  private abilityOpacityApplied = 1
+
+  public setAbilityModifiers(mods: { gravityScale: number; maxFallSpeed: number; speedScale: number; sinkOffset: number; opacity: number }): void {
+    this.abilityMods = { ...mods }
+    if (mods.opacity !== this.abilityOpacityApplied) {
+      this.abilityOpacityApplied = mods.opacity
+      const translucent = mods.opacity < 0.999
+      this.mesh?.traverse(obj => {
+        const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined
+        if (!mat) return
+        for (const m of Array.isArray(mat) ? mat : [mat]) {
+          if (m.userData.abilityBaseOpacity === undefined) {
+            m.userData.abilityBaseOpacity = m.opacity
+            m.userData.abilityBaseTransparent = m.transparent
+          }
+          m.opacity = m.userData.abilityBaseOpacity * mods.opacity
+          m.transparent = translucent || m.userData.abilityBaseTransparent
+          m.needsUpdate = true
+        }
+      })
+    }
+  }
+
+  /** Enable swimming/floating in registered water volumes. */
+  public setWaterSystem(system: WaterSystem): void {
+    this.waterSystem = system
+  }
+
   public isSprinting(): boolean {
     return this.state.isSprinting
   }
@@ -1538,6 +1844,11 @@ export class PlayerController {
 
   public setBattleManager(battleManager: BattleSystem): void {
     this.battleManager = battleManager
+  }
+
+  /** World item pickup — last in the contextual confirm chain (after battle and dialogue). */
+  public setPickupManager(manager: { handleActionButton(source: InputTraceSource): boolean }): void {
+    this.pickupManager = manager
   }
 
   /** Provide the ClimbSystem so the player can vault/climb platforms with L. */

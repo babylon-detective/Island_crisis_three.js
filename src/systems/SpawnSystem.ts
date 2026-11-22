@@ -229,36 +229,51 @@ export class SpawnSystem {
     this.pickupMeshes.delete(spawnId)
   }
 
-  // ── Frame update: idle bob/spin + proximity pickup ────────────────────
+  // ── Frame update: idle bob/spin (pickup is confirm-driven, see ItemPickupSystem) ──
 
-  update(deltaTime: number, playerPosition: THREE.Vector3): void {
+  update(deltaTime: number, _playerPosition?: THREE.Vector3): void {
     const t = performance.now() / 1000
-    for (const [spawnId, mesh] of this.pickupMeshes) {
+    for (const mesh of this.pickupMeshes.values()) {
       mesh.rotation.y += deltaTime * 1.2
       const baseY = mesh.userData.baseY as number
       mesh.position.y = baseY + Math.sin(t * 2 + mesh.position.x) * 0.08
+    }
+  }
 
+  /** Closest spawned pickup within reach of the player (XZ distance), or null. */
+  findNearestPickup(playerPosition: THREE.Vector3, radius: number = PICKUP_RADIUS): string | null {
+    let best: string | null = null
+    let bestSq = radius * radius
+    for (const spawnId of this.pickupMeshes.keys()) {
       const def = this.definitions.get(spawnId)
       if (!def) continue
       const dx = playerPosition.x - def.position[0]
       const dz = playerPosition.z - def.position[2]
-      if (dx * dx + dz * dz <= PICKUP_RADIUS * PICKUP_RADIUS) {
-        this.collect(spawnId)
+      const dSq = dx * dx + dz * dz
+      if (dSq <= bestSq) {
+        bestSq = dSq
+        best = spawnId
       }
     }
+    return best
   }
 
   // ── Collection ────────────────────────────────────────────────────────
 
   collect(spawnId: string): boolean {
+    return this.collectRolled(spawnId) !== null
+  }
+
+  /** Roll the spawn's loot table, add to inventory, and return what was granted. */
+  collectRolled(spawnId: string): { itemId: string; quantity: number } | null {
     const def = this.definitions.get(spawnId)
-    if (!def || !this.isAvailable(def)) return false
+    if (!def || !this.isAvailable(def)) return null
 
     const tableId = this.resolveLootTableId(def)
     const rolled = this.lootTables.roll(tableId)
     if (!rolled) {
       console.warn(`[SpawnSystem] Spawn "${spawnId}" rolled nothing from table "${tableId}".`)
-      return false
+      return null
     }
 
     this.itemSystem.addItem(rolled.itemId, rolled.quantity)
@@ -272,7 +287,7 @@ export class SpawnSystem {
     this.saveRuntimeState()
     for (const cb of this.onPickupCallbacks) cb(spawnId, rolled.itemId, rolled.quantity)
     if (this.visualizerGroup) this.rebuildVisualizer()
-    return true
+    return { itemId: rolled.itemId, quantity: rolled.quantity }
   }
 
   onPickup(cb: (spawnId: string, itemId: string, quantity: number) => void): void {

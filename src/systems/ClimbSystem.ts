@@ -43,6 +43,11 @@ export class ClimbSystem {
     this.volumes.push({ id, box, topY: center.y + half.y })
   }
 
+  /** Remove a previously registered box (dynamic climbables such as grown vines). */
+  removeBox(id: string): void {
+    this.volumes = this.volumes.filter(v => v.id !== id)
+  }
+
   // --------------------------------------------------------------------------
   // Detection
   // --------------------------------------------------------------------------

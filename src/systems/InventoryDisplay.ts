@@ -1,8 +1,10 @@
 /**
  * InventoryDisplay — 3-D circular item display around the player.
  *
- * Navigation mode:  keeps the live camera view, pauses world physics/AI,
- *   player stays stationary with idle animation playing.  Items are placed
+ * Navigation mode:  keeps the live camera view; freezesWorld() tells the game
+ *   loop to suspend player/NPC simulation while the global clock keeps running.
+ *   Player stays stationary with idle animation playing. The global pause sits
+ *   above this module and freezes it too.  Items are placed
  *   on the vertices of a rotating circle around the player as 3-D polygon
  *   primitives (cube, cone, sphere …) that spin on their own axis.
  *
@@ -15,7 +17,6 @@ import { createItemGeometry } from './ItemSystem'
 import type { ItemSystem, InventorySlot } from './ItemSystem'
 import type { CameraManager } from './CameraManager'
 import type { PlayerController } from './PlayerController'
-import type { PauseManager } from './PauseManager'
 import type { SoundSystem } from './SoundSystem'
 import type { PlayerStatsSystem } from './PlayerStatsSystem'
 
@@ -43,7 +44,7 @@ export class InventoryDisplay {
   private itemSystem: ItemSystem
   private cameraManager: CameraManager
   private playerController: PlayerController
-  private pauseManager: PauseManager
+  private isPaused: () => boolean = () => false
 
   private isActive = false
   private selectedIndex = 0
@@ -95,13 +96,20 @@ export class InventoryDisplay {
     itemSystem: ItemSystem,
     cameraManager: CameraManager,
     playerController: PlayerController,
-    pauseManager: PauseManager,
   ) {
     this.scene = scene
     this.itemSystem = itemSystem
     this.cameraManager = cameraManager
     this.playerController = playerController
-    this.pauseManager = pauseManager
+  }
+
+  public setPauseChecker(isPaused: () => boolean): void {
+    this.isPaused = isPaused
+  }
+
+  /** True when the display should suspend player/NPC simulation (navigation mode only). */
+  public freezesWorld(): boolean {
+    return this.isActive && this.mode === 'navigation'
   }
 
   public setSoundSystem(sound: SoundSystem): void {
@@ -119,6 +127,7 @@ export class InventoryDisplay {
   public setInputMode(mode: ActiveInputMode): void { this.inputMode = mode }
 
   public toggle(): void {
+    if (this.isPaused()) return
     if (this.isActive) this.close()
     else this.open()
   }
@@ -136,11 +145,6 @@ export class InventoryDisplay {
     this.mode = mode
     this.onCloseCallback = onClose ?? null
     this.soundSystem?.playUISfx('menuOpen')
-
-    // In navigation mode, pause world physics/AI (rendering stays live)
-    if (mode === 'navigation') {
-      this.pauseManager.setPaused(true)
-    }
 
     // In battle/dialogue, cut camera to the player
     if (mode === 'battle' || mode === 'dialogue') {
@@ -181,7 +185,7 @@ export class InventoryDisplay {
       this.touchStartY = e.changedTouches[0].clientY
     }
     this.boundDocTouchEnd = (e: TouchEvent) => {
-      if (!this.isActive) return
+      if (!this.isActive || this.isPaused()) return
       // Only treat as an inventory swipe if the gesture started in the bottom
       // panel region (lower 35 % of the screen).
       if (this.touchStartY < window.innerHeight * 0.65) return
@@ -239,11 +243,6 @@ export class InventoryDisplay {
       // dialogue camera is managed by DialogueManager, nothing to do
     }
 
-    // Unpause only if we paused (navigation mode)
-    if (this.mode === 'navigation') {
-      this.pauseManager.setPaused(false)
-    }
-
     // Fire callback
     if (this.onCloseCallback) {
       this.onCloseCallback()
@@ -254,7 +253,7 @@ export class InventoryDisplay {
   }
 
   /**
-   * Called every frame (even while paused) to spin items and rotate the ring.
+   * Called every frame while not globally paused to spin items and rotate the ring.
    * All modes: ring lerps to bring the selected item to its designated facing position.
    *   Navigation  → selected item faces the player (front of flat horizontal ring).
    *   Battle/Dialogue → selected item rises to the top of the upright vertical ring.
@@ -282,7 +281,7 @@ export class InventoryDisplay {
   // ── Input handling ────────────────────────────────────────────────────────
 
   private handleKey(e: KeyboardEvent): void {
-    if (!this.isActive) return
+    if (!this.isActive || this.isPaused()) return
     const slots = this.itemSystem.getInventory()
 
     // Stop propagation so BattleSystem / DialogueSystem don't also handle this key
@@ -317,19 +316,19 @@ export class InventoryDisplay {
   }
 
   public handleNavigateInput(dir: number): boolean {
-    if (!this.isActive) return false
+    if (!this.isActive || this.isPaused()) return false
     this.navigate(dir)
     return true
   }
 
   public handleConfirmInput(): boolean {
-    if (!this.isActive) return false
+    if (!this.isActive || this.isPaused()) return false
     this.useSelected()
     return true
   }
 
   public handleCancelInput(): boolean {
-    if (!this.isActive) return false
+    if (!this.isActive || this.isPaused()) return false
     this.close()
     return true
   }
@@ -360,6 +359,12 @@ export class InventoryDisplay {
     this.targetRingYaw = a_sel - Math.PI / 2 + this.frontYaw
   }
 
+  /** Extra item-effect handling (EP restore, status cures) owned by other systems. */
+  private itemEffectHook: ((effects: Array<{ stat: string; value: number }>) => void) | null = null
+  setItemEffectHook(fn: (effects: Array<{ stat: string; value: number }>) => void): void {
+    this.itemEffectHook = fn
+  }
+
   private useSelected(): void {
     const slots = this.itemSystem.getInventory()
     if (slots.length === 0) return
@@ -376,6 +381,7 @@ export class InventoryDisplay {
     this.soundSystem?.playUISfx('confirm')
     console.log(`🎒 Used ${slot.item.icon} ${slot.item.name}`, effects)
     this.playerStats?.applyEffects(effects)
+    this.itemEffectHook?.(effects)
     this.flashStatus(`Used ${slot.item.name}!`)
 
     // Refresh

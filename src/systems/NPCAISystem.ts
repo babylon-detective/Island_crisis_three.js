@@ -95,6 +95,37 @@ export class NPCAISystem {
   setEnabled(v: boolean): void { this.enabled = v }
   setPlayerPosition(p: THREE.Vector3): void { this.playerPos.copy(p) }
 
+  // ---- ability hooks (Cloak / Sand / Avoid / Sleep) ------------------------
+
+  /** Scales playerAwarenessRange. 0 = the player is concealed. */
+  private awarenessMultiplier = 1
+  /** npcId → performance.now() timestamp when the NPC wakes. */
+  private sleepingUntil = new Map<string, number>()
+
+  setAwarenessMultiplier(multiplier: number): void {
+    this.awarenessMultiplier = Math.max(0, multiplier)
+  }
+
+  /** Freezes an NPC's AI for `seconds` (field Sleep ability). */
+  sleepNPC(npcId: string, seconds: number): void {
+    const ai = this.states.get(npcId)
+    if (!ai) return
+    this.sleepingUntil.set(npcId, performance.now() + seconds * 1000)
+    ai.waypoint = null
+    ai.behaviour = 'idle'
+    try { this.charAnimSystem.crossfadeTo(npcId, 'idle', 0.3) } catch (_) {}
+  }
+
+  isSleeping(npcId: string): boolean {
+    const until = this.sleepingUntil.get(npcId)
+    if (until === undefined) return false
+    if (performance.now() >= until) {
+      this.sleepingUntil.delete(npcId)
+      return false
+    }
+    return true
+  }
+
   // ---- update --------------------------------------------------------------
 
   /** Distance beyond which AI is completely frozen. */
@@ -105,6 +136,7 @@ export class NPCAISystem {
     for (const npc of this.npcSystem.getAllNPCs()) {
       const ai = this.states.get(npc.id)
       if (!ai) continue
+      if (this.sleepingUntil.size && this.isSleeping(npc.id)) continue
 
       // Distance-based AI throttling: scale think interval + freeze distant NPCs
       const distToPlayer = npc.position.distanceTo(this.playerPos)
@@ -131,7 +163,7 @@ export class NPCAISystem {
       return
     }
 
-    ai.playerNearby = npc.position.distanceTo(this.playerPos) < this.cfg.playerAwarenessRange
+    ai.playerNearby = npc.position.distanceTo(this.playerPos) < this.cfg.playerAwarenessRange * this.awarenessMultiplier
 
     if (npc.npcClass === 'red') {
       if (this.npcSystem.isInteractionOnCooldown(npc.id)) {

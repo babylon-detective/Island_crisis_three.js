@@ -166,7 +166,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       shape: 'dodecahedron', color: 0xaa44cc, stackable: true, maxStack: 99,
       rarity: 'common', sellValue: 12,
     },
-    consumable: { effectType: 'CureStatus', effects: [], target: 'Self', consumeOnUse: true, usableIn: 'any' },
+    consumable: { effectType: 'CureStatus', effects: [{ stat: 'cure:poison', value: 1 }], target: 'Self', consumeOnUse: true, usableIn: 'any' },
   },
   {
     base: {

@@ -89,7 +89,8 @@ export class PauseOverlay {
       justify-content: ${isMobile ? 'flex-start' : 'center'};
       align-items: center;
       ${isMobile ? 'padding-top: 18vh;' : ''}
-      z-index: 10000;
+      /* Top of the stack: above Menu (12100), Inventory (12150), Battle (12200-12300), mobile buttons (12000). */
+      z-index: 13000;
       font-family: 'Arial', 'Helvetica', sans-serif;
     `;
 

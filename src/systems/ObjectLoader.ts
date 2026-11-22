@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { WATER_NAME_PATTERN } from './WaterSystem'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { ObjectManager } from './ObjectManager'
 import { AnimationSystem } from './AnimationSystem'
@@ -881,9 +882,11 @@ export class ObjectLoader {
   public static async loadLevelModel(): Promise<{
     collisionMeshes: THREE.Mesh[]
     visibleMeshes: THREE.Mesh[]
+    waterMeshes: THREE.Mesh[]
   }> {
     const collisionMeshes: THREE.Mesh[] = []
     const visibleMeshes: THREE.Mesh[] = []
+    const waterMeshes: THREE.Mesh[] = []
 
     const model = await this.loadGLTFModel(
       '/models/environments/level_01.glb',
@@ -1065,6 +1068,11 @@ export class ObjectLoader {
 
       // ── Material replacement ─────────────────────────────────────────────
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+
+      // Swimmable water (River/Water/Lake… material or mesh name)
+      if (WATER_NAME_PATTERN.test(mesh.name) || materials.some(m => WATER_NAME_PATTERN.test(m.name))) {
+        waterMeshes.push(mesh)
+      }
       const replacedMats: THREE.Material[] = []
 
       for (const mat of materials) {
@@ -1199,7 +1207,8 @@ export class ObjectLoader {
     bbox.getSize(size)
     console.log(`🏗️ level_01.glb loaded — ${meshChildren.length} meshes, ${collisionMeshes.length} collision-only (${groundMeshes.length} ground + ${wallMeshes.length} wall + ${stairMeshes.length} stair), size (${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)})`)
 
-    return { collisionMeshes, visibleMeshes }
+    if (waterMeshes.length) console.log(`🌊 level_01.glb water meshes: ${waterMeshes.map(m => m.name).join(', ')}`)
+    return { collisionMeshes, visibleMeshes, waterMeshes }
   }
 
   // Get default scene configuration

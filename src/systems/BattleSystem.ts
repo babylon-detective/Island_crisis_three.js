@@ -14,10 +14,13 @@ import type { ItemSystem } from './ItemSystem'
 import type { InventoryDisplay } from './InventoryDisplay'
 import type { PlayerStatsSystem } from './PlayerStatsSystem'
 import { type BattleActionId, type BattleActionDef, BATTLE_ACTION_DEFS, getBattleActionOrder } from './BattleActionConfig'
+import type { AbilitySystem, BattleAbilityContext, BattleTarget } from './abilities/AbilitySystem'
+import type { AbilityMenu } from './abilities/AbilityMenu'
+import { CombatantStatus, elementForId } from './abilities/StatusEffects'
 
 type ActiveInputMode = 'touch' | 'gamepad' | 'keyboard' | 'mouse'
 
-type BattlePhase = 'player-turn' | 'ended'
+type BattlePhase = 'player-turn' | 'resolving' | 'ended'
 
 export class BattleSystem {
   private npcSystem: NPCSystem
@@ -124,6 +127,15 @@ export class BattleSystem {
   /** Enemy HP/stats stay hidden until a special condition is met (currently: using Guard once). */
   private enemyStatsRevealed = false
 
+  // ── Abilities (see docs/ABILITY_SYSTEM.md) ──
+  private abilitySystem: AbilitySystem | null = null
+  private abilityMenu: AbilityMenu | null = null
+  /** Per-enemy statuses/stages for the current battle. */
+  private enemyStatus: Map<string, CombatantStatus> = new Map()
+  /** Field abilities (Cloak/Sand/Avoid) scale or disable hostile auto-engagement. */
+  private encounterConcealed = false
+  private encounterRateMultiplier = 1
+
   /** Delegates to the shared PlayerStatsSystem when attached, so HP persists across battles/exploration. */
   private get playerHP(): number {
     return this.playerStats ? this.playerStats.getHP() : this.localPlayerHP
@@ -187,6 +199,17 @@ export class BattleSystem {
 
   setAnimSync(sync: BattleAnimSync): void {
     this.animSync = sync
+  }
+
+  setAbilitySystem(abilities: AbilitySystem, menu: AbilityMenu): void {
+    this.abilitySystem = abilities
+    this.abilityMenu = menu
+  }
+
+  /** Cloak / Sand conceal the player; Avoid scales the hostile engage range. */
+  setEncounterModifiers(concealed: boolean, rateMultiplier: number): void {
+    this.encounterConcealed = concealed
+    this.encounterRateMultiplier = Math.max(0, rateMultiplier)
   }
 
   setPauseCallback(fn: () => void): void {
@@ -266,9 +289,10 @@ export class BattleSystem {
     }
 
     const hostileAutoTriggerSuppressed = performance.now() < this.hostileAutoTriggerSuppressedUntil
+      || this.encounterConcealed || this.encounterRateMultiplier <= 0
     const hostileRed = hostileAutoTriggerSuppressed
       ? undefined
-      : this.npcSystem.getNPCsInRadius(playerPosition, this.hostileAutoTriggerRange)
+      : this.npcSystem.getNPCsInRadius(playerPosition, this.hostileAutoTriggerRange * Math.min(1, this.encounterRateMultiplier))
       .filter(npc => npc.npcClass === 'red')
       .filter(npc => this.npcSystem.isHostile(npc.id))
       .filter(npc => !this.npcSystem.isInteractionOnCooldown(npc.id))
@@ -438,6 +462,11 @@ export class BattleSystem {
       return true
     }
 
+    if (actionId !== 'escape' && this.phase === 'resolving') {
+      traceInputCommand({ source, target: 'battle', command: actionId, result: 'blocked', details: { phase: this.phase } })
+      return true
+    }
+
     if (actionId !== 'escape' && this.isCommandInputBlocked()) {
       // Count rapid taps — skip the animation sequence after threshold
       this.skipTapCount++
@@ -474,6 +503,9 @@ export class BattleSystem {
     switch (actionId) {
       case 'attack':
         this.performAttackTurn()
+        return true
+      case 'ability':
+        this.performAbilityAction()
         return true
       case 'guard':
         this.performGuardTurn()
@@ -519,11 +551,15 @@ export class BattleSystem {
     this.clusterPositions.clear()
     this.clusterOriginalPositions.clear()
     this.clusterHPs.clear()
+    this.enemyStatus.clear()
     for (const id of this.clusterNpcIds) {
       const n = this.npcSystem.getNPC(id)
       if (n) this.clusterOriginalPositions.set(id, n.position.clone())
       this.clusterHPs.set(id, this.maxEnemyHP)
+      this.enemyStatus.set(id, new CombatantStatus())
     }
+    // Field-only timed effects (Hover, Sand, Cloak…) end when combat begins.
+    this.abilitySystem?.endAllTimed()
 
     this.isActive = true
     this.activeNpcId = npcId
@@ -574,9 +610,9 @@ export class BattleSystem {
       !this.cameraManager.isInBattleMode()
     ) {
       // Fallback: no camera choreography
-      this.performAttackDamage(npc, this.rollAttackDamage())
+      this.performAttackDamage(npc, this.rollAttackDamageAgainst(npc.id))
       if (this.phase !== 'ended') {
-        this.resolveEnemyTurn(`You hit ${npc.id} for ${this.lastDamageDealt}.`)
+        this.resolveEnemyTurn(this.attackResultText(npc.id))
       }
       return
     }
@@ -594,7 +630,7 @@ export class BattleSystem {
 
     // Roll damage up front so we know whether this hit is lethal — lets the
     // sequence below insert a deathHold beat only when the target actually dies.
-    const damage = this.rollAttackDamage()
+    const damage = this.rollAttackDamageAgainst(npc.id)
     const currentHp = this.clusterHPs.get(npc.id) ?? this.enemyHP
     const willDefeat = Math.max(0, currentHp - damage) <= 0
 
@@ -634,7 +670,7 @@ export class BattleSystem {
       onComplete: () => {
         this.attackSequencePlaying = false
         if (this.phase === 'ended') return
-        this.resolveEnemyTurn(`You hit ${npc.id} for ${this.lastDamageDealt}.`)
+        this.resolveEnemyTurn(this.attackResultText(npc.id))
       },
     })
 
@@ -691,42 +727,187 @@ export class BattleSystem {
   private rollAttackDamage(): number {
     return 5 + Math.floor(Math.random() * 5)
   }
+  /** Basic attack damage, scaled by attack/defense stages, elements and Delude. */
+  private rollAttackDamageAgainst(npcId: string): number {
+    const raw = this.rollAttackDamage()
+    const a = this.abilitySystem
+    const leader = a?.getLeader()
+    if (!a || !leader) return raw
+    if (leader.status.has('delude') && Math.random() < 0.4) return 0
+    const target = this.getEnemyTarget(npcId)
+    const dmg = a.scaleOutgoingDamage(raw, leader, target)
+    if (target.status.has('sleep') && dmg > 0 && Math.random() < 0.5) target.status.remove('sleep')
+    return dmg
+  }
+
+  private attackResultText(npcId: string): string {
+    return this.lastDamageDealt > 0 ? `You hit ${npcId} for ${this.lastDamageDealt}.` : 'Your attack misses!'
+  }
+
   private performAttackDamage(npc: NPCInstance, damage: number): void {
     this.lastDamageDealt = damage
-    const hp = Math.max(0, (this.clusterHPs.get(npc.id) ?? this.enemyHP) - damage)
-    this.clusterHPs.set(npc.id, hp)
-    this.enemyHP = hp
-
-    if (this.enemyHP <= 0) {
-      this.npcSystem.defeatNPC(npc.id)
-      this.aiSystem.disengageFromPlayer(npc.id)
-
-      // Remove defeated NPC from cluster
-      const idx = this.clusterNpcIds.indexOf(npc.id)
-      if (idx !== -1) this.clusterNpcIds.splice(idx, 1)
-      this.clusterHPs.delete(npc.id)
-
-      if (this.clusterNpcIds.length === 0) {
-        // The last defeated target triggers the victory presentation.
-        this.phase = 'ended'
-        this.statusText = `You hit ${npc.id} for ${damage}. All enemies defeated!`
-        this.renderBattleOverlay()
-        this.startVictoryEvent()
-        return
-      }
-
-      // Auto-select next NPC in the cluster
-      this.selectedClusterIndex = Math.min(this.selectedClusterIndex, this.clusterNpcIds.length - 1)
-      this.activeNpcId = this.clusterNpcIds[this.selectedClusterIndex]
-      this.enemyHP = this.clusterHPs.get(this.activeNpcId!) ?? this.maxEnemyHP
-      this.updateBattleTarget()
-      this.statusText = `You hit ${npc.id} for ${damage}. ${npc.id} is defeated. Targeting ${this.activeNpcId}.`
+    const hitText = damage > 0 ? `You hit ${npc.id} for ${damage}.` : 'Your attack misses!'
+    const defeated = this.applyEnemyDamage(npc.id, damage)
+    if (defeated) {
+      if (this.checkAllEnemiesDefeated(`${hitText} All enemies defeated!`)) return
+      this.statusText = `${hitText} ${npc.id} is defeated. Targeting ${this.activeNpcId}.`
       this.renderBattleOverlay()
       return
     }
-
-    this.statusText = `You hit ${npc.id} for ${damage}.`
+    this.statusText = hitText
     this.renderBattleOverlay()
+  }
+
+  /**
+   * Applies damage to any cluster enemy and handles its defeat (removal,
+   * retargeting). Victory is NOT triggered here — call checkAllEnemiesDefeated
+   * once after a batch of hits (multi-target abilities, poison ticks).
+   */
+  private applyEnemyDamage(npcId: string, damage: number): boolean {
+    if (!this.clusterHPs.has(npcId)) return false
+    const hp = Math.max(0, (this.clusterHPs.get(npcId) ?? 0) - damage)
+    this.clusterHPs.set(npcId, hp)
+    if (npcId === this.activeNpcId) this.enemyHP = hp
+    if (hp > 0) return false
+
+    this.npcSystem.defeatNPC(npcId)
+    this.aiSystem.disengageFromPlayer(npcId)
+    try { this.charAnimSystem.crossfadeTo(npcId, 'death', 0.15) } catch (_) {}
+    const idx = this.clusterNpcIds.indexOf(npcId)
+    if (idx !== -1) this.clusterNpcIds.splice(idx, 1)
+    this.clusterHPs.delete(npcId)
+
+    if (this.clusterNpcIds.length > 0 && (npcId === this.activeNpcId || !this.clusterNpcIds.includes(this.activeNpcId ?? ''))) {
+      this.selectedClusterIndex = Math.min(this.selectedClusterIndex, this.clusterNpcIds.length - 1)
+      this.activeNpcId = this.clusterNpcIds[this.selectedClusterIndex]
+      this.enemyHP = this.clusterHPs.get(this.activeNpcId) ?? this.maxEnemyHP
+      this.updateBattleTarget()
+    }
+    return true
+  }
+
+  /** Ends the battle in victory when no enemies remain. Returns true if it did. */
+  private checkAllEnemiesDefeated(text: string): boolean {
+    if (this.clusterNpcIds.length > 0 || this.phase === 'ended') return this.phase === 'ended'
+    this.phase = 'ended'
+    this.attackSequencePlaying = false
+    this.statusText = text
+    this.renderBattleOverlay()
+    this.startVictoryEvent()
+    return true
+  }
+
+  // ── Abilities ────────────────────────────────────────────────────────────
+
+  private getEnemyTarget(npcId: string): BattleTarget {
+    let status = this.enemyStatus.get(npcId)
+    if (!status) {
+      status = new CombatantStatus()
+      this.enemyStatus.set(npcId, status)
+    }
+    return {
+      id: npcId,
+      name: npcId,
+      side: 'enemy',
+      element: elementForId(npcId),
+      status,
+      getHP: () => this.clusterHPs.get(npcId) ?? 0,
+      getMaxHP: () => this.maxEnemyHP,
+      isDown: () => !this.clusterHPs.has(npcId) || (this.clusterHPs.get(npcId) ?? 0) <= 0,
+    }
+  }
+
+  private buildAbilityContext(): BattleAbilityContext {
+    return {
+      getSelectedEnemy: () => (this.activeNpcId ? this.getEnemyTarget(this.activeNpcId) : null),
+      getEnemies: () => this.clusterNpcIds.map(id => this.getEnemyTarget(id)),
+      damageEnemy: (t, amount) => { this.applyEnemyDamage(t.id, amount) },
+    }
+  }
+
+  private performAbilityAction(): void {
+    if (!this.abilitySystem || !this.abilityMenu) {
+      this.statusText = 'Abilities are not available yet.'
+      this.renderBattleOverlay()
+      return
+    }
+    this.statusText = 'Choose an ability…'
+    this.renderBattleOverlay()
+    this.abilityMenu.openAbilities(
+      'battle',
+      id => this.castBattleAbility(id),
+      () => {
+        if (!this.isActive || this.phase !== 'player-turn') return
+        this.statusText = 'Choose an action.'
+        this.renderBattleOverlay()
+      },
+    )
+  }
+
+  /** Public so debug tools / scripts can cast directly. */
+  castBattleAbility(id: string): boolean {
+    if (!this.isActive || this.phase !== 'player-turn' || !this.abilitySystem) return false
+    const def = this.abilitySystem.getDefinition(id)
+    const result = this.abilitySystem.castInBattle(id, this.buildAbilityContext())
+    this.animatePlayerHPTo(this.playerHP)
+    const text = result.messages.join(' ')
+    if (!result.ok) {
+      this.statusText = text
+      this.renderBattleOverlay()
+      return false
+    }
+
+    const offensive = def?.battle?.effects.some(e => e.kind === 'damage' || e.kind === 'status' || e.kind === 'drain-ep') ?? false
+    try { this.charAnimSystem.crossfadeTo('player', offensive ? 'attack' : 'idle', 0.1) } catch (_) {}
+    if (this.checkAllEnemiesDefeated(`${text} All enemies defeated!`)) return true
+
+    this.phase = 'resolving'
+    this.statusText = text
+    this.renderBattleOverlay()
+    setTimeout(() => {
+      try { this.charAnimSystem.crossfadeTo('player', 'idle', 0.15) } catch (_) {}
+      if (!this.isActive || this.phase !== 'resolving') return
+      this.phase = 'player-turn'
+      this.resolveEnemyTurn(text)
+    }, 1100)
+    return true
+  }
+
+  /**
+   * Resolves status effects for the acting enemy before it attacks.
+   * Returns the raw → final damage dealt to the player (0 when it can't act)
+   * and any narration.
+   */
+  private planEnemyAction(npcId: string, baseDamage: number): { damage: number; notes: string[]; acts: boolean } {
+    const a = this.abilitySystem
+    const leader = a?.getLeader()
+    const guard = (d: number) => (this.guardActive ? Math.max(1, Math.floor(d * 0.5)) : d)
+    if (!a || !leader) return { damage: guard(baseDamage), notes: [], acts: true }
+
+    const enemy = this.getEnemyTarget(npcId)
+    const intent = a.resolveEnemyIntent(enemy)
+    const notes = intent.message ? [intent.message] : []
+    if (intent.intent === 'skip' || intent.intent === 'miss') return { damage: 0, notes, acts: false }
+    if (intent.intent === 'self-hit') {
+      const self = Math.max(1, Math.round(baseDamage * 0.6))
+      this.applyEnemyDamage(npcId, self)
+      notes.push(`(${self} damage)`)
+      return { damage: 0, notes, acts: false }
+    }
+    const damage = guard(a.scaleIncomingDamage(baseDamage, enemy, leader))
+    const afflicted = a.rollEnemyAffliction(leader)
+    if (afflicted) notes.push(afflicted)
+    return { damage, notes, acts: true }
+  }
+
+  /** End of round: poison ticks and status durations. Returns narration. */
+  private finishRound(): string {
+    const a = this.abilitySystem
+    if (!a) return ''
+    const enemies = this.clusterNpcIds.map(id => this.getEnemyTarget(id))
+    const msgs = a.endRound(enemies, (t, amt) => { this.applyEnemyDamage(t.id, amt) })
+    this.animatePlayerHPTo(this.playerHP)
+    return msgs.join(' ')
   }
 
   private performGuardTurn(): void {
@@ -811,6 +992,7 @@ export class BattleSystem {
         this.playerHP = Math.min(this.playerHP + Math.round(this.maxPlayerHP * (fx.value / 100)), this.maxPlayerHP)
       }
     }
+    this.abilitySystem?.applyItemEffects(effects)
     this.animatePlayerHPTo(this.playerHP)
     this.statusText = `Used ${slot.item.icon} ${slot.item.name}!`
     this.renderBattleOverlay()
@@ -834,11 +1016,24 @@ export class BattleSystem {
       return
     }
 
+    const plan = this.planEnemyAction(npc.id, 4 + Math.floor(Math.random() * 4))
+    const damage = plan.damage
+    const notes = plan.notes.join(' ')
+    this.guardActive = false
+
+    // Enemy could not act (asleep, stunned, missed, hurt itself): no strike choreography.
+    if (!plan.acts) {
+      const roundText = this.finishRound()
+      if (this.checkAllEnemiesDefeated(`${prefix} ${notes} ${roundText} All enemies defeated!`)) return
+      this.phase = 'player-turn'
+      this.statusText = `${prefix} ${notes} ${roundText}`.replace(/\s+/g, ' ').trim()
+      this.renderBattleOverlay()
+      this.forceAttackerFocusIfWaitingForInput()
+      return
+    }
+
     if (!this.cameraManager || !this.battlePlayerPos || !this.battleEnemyPos || !this.cameraManager.isInBattleMode()) {
       // Fallback: no camera choreography
-      const baseDamage = 4 + Math.floor(Math.random() * 4)
-      const damage = this.guardActive ? Math.max(1, Math.floor(baseDamage * 0.5)) : baseDamage
-      this.guardActive = false
       this.playerHP = Math.max(0, this.playerHP - damage)
       this.animatePlayerHPTo(this.playerHP)
       if (this.playerHP <= 0) {
@@ -848,18 +1043,16 @@ export class BattleSystem {
         this.startGameOverSequence()
         return
       }
+      const roundText = this.finishRound()
+      if (this.checkAllEnemiesDefeated(`${prefix} ${roundText} All enemies defeated!`)) return
       this.phase = 'player-turn'
-      this.statusText = `${prefix} ${npc.id} counters for ${damage}. Choose your next action.`
+      this.statusText = `${prefix} ${npc.id} counters for ${damage}. ${notes} ${roundText} Choose your next action.`.replace(/\s+/g, ' ')
       this.renderBattleOverlay()
       this.forceAttackerFocusIfWaitingForInput()
       return
     }
 
     this.attackSequencePlaying = true
-
-    const baseDamage = 4 + Math.floor(Math.random() * 4)
-    const damage = this.guardActive ? Math.max(1, Math.floor(baseDamage * 0.5)) : baseDamage
-    this.guardActive = false
 
     // Enemy strike position: strikeRange units from the player, along the enemy→player axis
     const fwd = this.battlePlayerPos.clone().sub(this.battleEnemyPos)
@@ -905,8 +1098,10 @@ export class BattleSystem {
             this.startGameOverSequence()
             return
           }
+          const roundText = this.finishRound()
+          if (this.checkAllEnemiesDefeated(`${prefix} ${roundText} All enemies defeated!`)) return
           this.phase = 'player-turn'
-          this.statusText = `${prefix} ${npc.id} counters for ${damage}. Choose your next action.`
+          this.statusText = `${prefix} ${npc.id} counters for ${damage}. ${notes} ${roundText} Choose your next action.`.replace(/\s+/g, ' ')
           this.renderBattleOverlay()
         },
       },
@@ -937,6 +1132,9 @@ export class BattleSystem {
     this.phase = 'player-turn'
     this.highlightedActionIndex = 0
     this.guardActive = false
+    if (this.abilityMenu?.isOpen()) this.abilityMenu.close()
+    this.abilitySystem?.onBattleEnd()
+    this.enemyStatus.clear()
 
     this.attackSequencePlaying = false
     if (this.hpAnimHandle !== null) { cancelAnimationFrame(this.hpAnimHandle); this.hpAnimHandle = null }
@@ -1240,8 +1438,9 @@ export class BattleSystem {
 
     if (this.victoryActive) return
 
-    // When the inventory display is open during battle, let it handle all input
+    // When the inventory display or ability menu is open during battle, let it handle all input
     if (this.inventoryDisplay?.isInventoryActive()) return
+    if (this.abilityMenu?.isOpen()) return
 
     if (this.phase === 'ended') {
       if (e.code === 'Escape' || e.code === 'KeyJ' || e.code === 'KeyL') {
@@ -1298,6 +1497,12 @@ export class BattleSystem {
       return
     }
 
+    if (e.code === 'KeyQ') {
+      e.preventDefault()
+      this.handleDirectActionInput('ability', 'keyboard')
+      return
+    }
+
     if (e.code === 'KeyK') {
       e.preventDefault()
       this.handleDirectActionInput('guard', 'keyboard')
@@ -1325,10 +1530,14 @@ export class BattleSystem {
 
   private setPlayerHPDisplay(value: number): void {
     if (this.overlayHPText) {
+      const enemyStatus = this.activeNpcId ? this.enemyStatus.get(this.activeNpcId)?.describe() ?? '' : ''
       const enemyText = this.enemyStatsRevealed
         ? `Enemy ${this.enemyHP}/${this.maxEnemyHP}`
         : 'Enemy HP: ???'
-      this.overlayHPText.textContent = `Player ${Math.round(value)}/${this.maxPlayerHP}   |   ${enemyText}`
+      const a = this.abilitySystem
+      const playerExtra = a ? `  EP ${a.getEP()}/${a.getMaxEP()}${a.getLeader()?.status.describe() ? ' ' + a.getLeader()!.status.describe() : ''}` : ''
+      this.overlayHPText.textContent =
+        `Player ${Math.round(value)}/${this.maxPlayerHP}${playerExtra}   |   ${enemyText}${enemyStatus ? ' ' + enemyStatus : ''}`
     }
     if (this.overlayPlayerHPBarFill) {
       const pct = Math.max(0, Math.min(1, value / this.maxPlayerHP)) * 100
@@ -1524,6 +1733,8 @@ export class BattleSystem {
       switch (actionId) {
         case 'attack':
           return 'X'
+        case 'ability':
+          return 'RB'
         case 'guard':
           return 'A'
         case 'escape':
@@ -1538,6 +1749,8 @@ export class BattleSystem {
     switch (actionId) {
       case 'attack':
         return 'J'
+      case 'ability':
+        return 'Q'
       case 'guard':
         return 'K'
       case 'escape':
@@ -1648,6 +1861,8 @@ export class BattleSystem {
     switch (actionId) {
       case 'attack':
         return highlighted ? '#ff9d9d' : '#ff6b6b'
+      case 'ability':
+        return highlighted ? '#ffe3a8' : '#ffc857'
       case 'guard':
         return highlighted ? '#baffc9' : '#7CFC98'
       case 'item':

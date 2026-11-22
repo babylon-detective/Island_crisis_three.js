@@ -92,6 +92,7 @@ export class MenuSystem {
 
   // Stats applied at open time (can be updated between opens)
   private stats: Partial<PlayerMenuStats> = {}
+  private isPaused: () => boolean = () => false
   private soundSystem: SoundSystem | null = null
   private setOceanVisible: ((visible: boolean) => void) | null = null
 
@@ -112,6 +113,11 @@ export class MenuSystem {
 
   public setOceanVisibility(setVisible: (visible: boolean) => void): void {
     this.setOceanVisible = setVisible
+  }
+
+  /** Global pause sits above the menu: while it returns true, menu input is ignored. */
+  public setPauseChecker(isPaused: () => boolean): void {
+    this.isPaused = isPaused
   }
 
   // ============================================================================
@@ -222,6 +228,7 @@ export class MenuSystem {
 
   /** Toggle open / closed. */
   public toggle(stats?: Partial<PlayerMenuStats>): void {
+    if (this.isPaused()) return
     if (this.isActive) {
       this.close()
     } else {
@@ -461,6 +468,7 @@ export class MenuSystem {
 
     // ── Keyboard left/right (active only while menu is open) ────────────────
     this.boundMenuKeyDown = (e: KeyboardEvent) => {
+      if (this.isPaused()) return
       if (e.key === 'ArrowLeft'  || e.key === 'a' || e.key === 'A') { e.preventDefault(); this.navigateCard(-1) }
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); this.navigateCard(+1) }
     }
@@ -499,7 +507,7 @@ export class MenuSystem {
   /** Step through cards by delta (+1 = next, -1 = prev), wrapping around. */
   private navigateCard(delta: number): void {
     const n = this.cards.length
-    if (n === 0) return
+    if (n === 0 || this.isPaused()) return
     this.currentCardIndex = ((this.currentCardIndex + delta) % n + n) % n
     this.soundSystem?.playUISfx('click')
     this.applyCardState()

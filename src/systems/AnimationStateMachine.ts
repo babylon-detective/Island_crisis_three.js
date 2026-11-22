@@ -59,6 +59,8 @@ export interface AnimStateParams {
   isCrouching: boolean
   movementX: number
   movementZ: number
+  isSwimming?: boolean
+  isPushing?: boolean
   /** Extensible: add custom properties */
   [key: string]: any
 }
@@ -284,14 +286,12 @@ export class AnimationStateMachine {
         continue
       }
 
-      // Don't transition to current state
-      if (transition.to === this.currentStateName) {
-        continue
-      }
-
-      // Evaluate condition
+      // Highest-priority satisfied transition wins; if it targets the current
+      // state we stay put instead of falling through to lower priorities.
       if (transition.condition()) {
-        this.transitionTo(transition.to, transition.crossfadeDuration)
+        if (transition.to !== this.currentStateName) {
+          this.transitionTo(transition.to, transition.crossfadeDuration)
+        }
         break // Only one transition per frame
       }
     }
@@ -358,11 +358,21 @@ export function createPlayerStateMachineConfig(
     { name: 'death',          clipName: 'death' },
     { name: 'crouch_idle',    clipName: 'crouch_idle' },
     { name: 'crouch_walk',    clipName: 'crouch_walk' },
+    { name: 'swim',           clipName: 'swim' },
+    { name: 'swim_idle',      clipName: 'swim_idle' },
+    { name: 'push',           clipName: 'push',  crossfadeDuration: 0.2 },
   ]
 
   const transitions: AnimTransition[] = [
     // Death — highest priority
     { from: '*', to: 'death',          condition: () => p().isDead, priority: 100 },
+
+    // Swimming / floating — overrides every grounded or airborne state while in water
+    { from: '*', to: 'swim',           condition: () => !!p().isSwimming && p().speed > 0.4, priority: 96 },
+    { from: '*', to: 'swim_idle',      condition: () => !!p().isSwimming && p().speed <= 0.4, priority: 95 },
+    // Leaving water mid-air (e.g. jumped off a wave) — fall instead of freezing in swim pose
+    { from: 'swim',      to: 'fall',   condition: () => !p().isSwimming && !p().isGrounded, priority: 94 },
+    { from: 'swim_idle', to: 'fall',   condition: () => !p().isSwimming && !p().isGrounded, priority: 94 },
 
     // Attack — high priority
     { from: '*', to: 'attack',         condition: () => p().isAttacking && p().isGrounded, priority: 90 },
@@ -388,6 +398,9 @@ export function createPlayerStateMachineConfig(
     // Crouch
     { from: '*', to: 'crouch_walk',    condition: () => p().isCrouching && p().speed > 0.5 && p().isGrounded, priority: 55 },
     { from: '*', to: 'crouch_idle',    condition: () => p().isCrouching && p().speed <= 0.5 && p().isGrounded, priority: 50 },
+
+    // Pushing against a wall / steep face (overrides locomotion)
+    { from: '*', to: 'push',           condition: () => !!p().isPushing && p().isGrounded && !p().isCrouching, priority: 47 },
 
     // Locomotion — thresholds tuned for walkSpeed=1.4, runSpeed=5.0, sprintSpeed=8.5
     { from: '*', to: 'sprint',         condition: () => p().isSprinting && p().speed > 0.5 && p().isGrounded, priority: 45 },

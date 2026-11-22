@@ -55,6 +55,8 @@ export interface GamepadPlayerInput {
   confirmPressed: boolean
   actionPressed: boolean
   itemPressed: boolean
+  /** RB — ability menu (field) / ABL action (battle). */
+  abilityPressed: boolean
   navigateY: number
   navigateX: number
 }
@@ -340,6 +342,7 @@ class GamepadInputHandler extends BaseInputHandler {
     const confirmPressed = this.wasButtonPressed('a', gamepad)
     const actionPressed = this.wasButtonPressed('x', gamepad)
     const itemPressed = this.wasButtonPressed('y', gamepad)
+    const abilityPressed = this.wasButtonPressed('rb', gamepad)
     const cancel = this.wasButtonPressed('b', gamepad)
     const cameraMode = this.wasButtonPressed('rs', gamepad) // Right stick (R3) to toggle camera (like C key)
     const select = this.wasButtonPressed('select', gamepad) // Select/Back button for view cycle
@@ -347,11 +350,12 @@ class GamepadInputHandler extends BaseInputHandler {
     const navigateY = this.getDiscreteNavigateY(gamepad)
     const navigateX = this.getDiscreteNavigateX(gamepad)
 
-    if (confirmPressed || actionPressed || itemPressed || cancel || cameraMode || select || menu || navigateY !== 0 || navigateX !== 0) {
+    if (confirmPressed || actionPressed || itemPressed || abilityPressed || cancel || cameraMode || select || menu || navigateY !== 0 || navigateX !== 0) {
       const commands: string[] = []
       if (confirmPressed) commands.push('confirm')
       if (actionPressed) commands.push('action')
       if (itemPressed) commands.push('item')
+      if (abilityPressed) commands.push('ability')
       if (cancel) commands.push('cancel')
       if (cameraMode) commands.push('camera-mode')
       if (select) commands.push('select')
@@ -385,6 +389,7 @@ class GamepadInputHandler extends BaseInputHandler {
         confirmPressed,
         actionPressed,
         itemPressed,
+        abilityPressed,
         navigateY,
         navigateX
       })
