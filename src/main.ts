@@ -35,6 +35,7 @@ import { DistanceLODSystem, DistanceTier } from './systems/DistanceLODSystem'
 import { DialogueManager } from './systems/DialogueSystem'
 import { BattleSystem } from './systems/BattleSystem'
 import { AbilityRuntime } from './systems/abilities/AbilityRuntime'
+import { createAbilitiesMenuCard } from './systems/abilities/AbilityMenuCard'
 import { BattleAnimSync, registerDefaultSyncPoints } from './systems/BattleAnimSync'
 import { MenuSystem, type PlayerMenuStats } from './systems/MenuSystem'
 import { ItemSystem } from './systems/ItemSystem'
@@ -938,6 +939,7 @@ class IntegratedThreeJSApp {
   private hudSystem!: HUDSystem
   private inputSystem!: InputSystem
   private gamepadHandler!: GamepadInputHandler
+  private gamepadHoldLatch = { confirm: false, fight: false }
   private retroPostProcessing!: RetroPostProcessingSystem
   
   // Character animation system (skeletal / GLB clip-based)
@@ -1130,7 +1132,19 @@ class IntegratedThreeJSApp {
       }
       const modalActive = (this.dialogueManager?.isDialogueActive() ?? false) || (this.battleSystem?.isBattleActive() ?? false) || (this.itemPickupSystem?.isBusy() ?? false)
       const modalConsumed = this.handleModalGamepadInput(input)
-      this.playerController.handleGamepadInput(modalActive || modalConsumed ? this.getNeutralGamepadInput() : input)
+      if (modalActive || modalConsumed) {
+        // A / B still held when the modal closes must not confirm/fight/jump in the world.
+        this.gamepadHoldLatch.confirm = input.jump
+        this.gamepadHoldLatch.fight = input.action
+        this.playerController.handleGamepadInput(this.getNeutralGamepadInput())
+      } else {
+        this.gamepadHoldLatch.confirm = this.gamepadHoldLatch.confirm && input.jump
+        this.gamepadHoldLatch.fight = this.gamepadHoldLatch.fight && input.action
+        const latched = this.gamepadHoldLatch.confirm || this.gamepadHoldLatch.fight
+        this.playerController.handleGamepadInput(latched
+          ? { ...input, jump: input.jump && !this.gamepadHoldLatch.confirm, action: input.action && !this.gamepadHoldLatch.fight }
+          : input)
+      }
       
       // Handle menu/pause button (start button)
       if (input.menu) {
@@ -1139,25 +1153,10 @@ class IntegratedThreeJSApp {
         this.togglePause()
       }
 
-      // Handle select button — Menu Event
-      if (input.select && !modalActive && this.menuSystem) {
-        traceInputCommand({ source: 'gamepad', target: 'main', command: 'menu-event', result: 'executed' })
-        this.menuSystem.toggle(this.getMenuStats())
-      }
-
-      // Handle RB — field ability menu
-      if (input.abilityPressed && !modalConsumed && this.canUseFieldAbilities()) {
-        traceInputCommand({ source: 'gamepad', target: 'main', command: 'ability-menu', result: 'executed' })
-        this.abilityRuntime!.openFieldMenu()
-      }
-
-      // Handle Y button — Inventory (when not in battle/dialogue/menu)
-      if (input.itemPressed && !modalActive && !this.menuSystem?.isMenuActive() && this.inventoryDisplay) {
-        if (!this.inventoryDisplay.isInventoryActive()) {
-          traceInputCommand({ source: 'gamepad', target: 'main', command: 'inventory', result: 'executed' })
-          this.inventoryDisplay.toggle()
-        }
-      }
+      // X — quick-menu ring toggle; Y — system Menu toggle. The modal handler already
+      // handled these when it closed something this frame (modalConsumed).
+      if (!modalConsumed && input.quickMenuPressed) this.toggleQuickMenu('gamepad')
+      if (!modalConsumed && input.systemMenuPressed) this.toggleSystemMenu('gamepad')
     })
     this.inputSystem.addHandler(this.gamepadHandler)
     
@@ -1407,6 +1406,15 @@ class IntegratedThreeJSApp {
       this.inventoryDisplay.setItemEffectHook(effects => this.abilityRuntime?.abilities.applyItemEffects(effects))
       this.abilityRuntime.installWindowHelpers()
       this.abilityRuntime.registerDebugPanel()
+      this.inventoryDisplay.setAbilitySource(this.abilityRuntime.createQuickAbilitySource())
+      this.menuSystem.addCard(createAbilitiesMenuCard(this.abilityRuntime.abilities), 2)
+      this.menuSystem.setInputMode(this.activeInputMode)
+      // Universal confirm/fight must not leak into the world while a menu owns input.
+      this.playerController.setContextInputBlocker(() =>
+        (this.inventoryDisplay?.isInventoryActive() ?? false) ||
+        (this.menuSystem?.isMenuActive() ?? false) ||
+        (this.abilityRuntime?.isPickerOpen() ?? false) ||
+        this.pauseManager.getPaused())
 
       // Give the player some starter items for testing
       this.itemSystem.addItem('potion', 3)
@@ -2268,7 +2276,7 @@ class IntegratedThreeJSApp {
     })
     this.mobileButtons.start = startBtn
 
-    // Menu Event button ≡ (upper-right) — opens character stat screen
+    // System Menu button ≡ (upper-right) — tap again to close
     const existingMenuBtn = document.getElementById('mobile-menu-btn')
     if (existingMenuBtn) existingMenuBtn.remove()
     const menuBtn = document.createElement('button')
@@ -2299,16 +2307,13 @@ class IntegratedThreeJSApp {
     document.body.appendChild(menuBtn)
     bindPress(menuBtn, () => {
       menuBtn.style.background = 'rgba(180,170,255,0.2)'
-      if (this.menuSystem && !this.itemPickupSystem?.isBusy()) {
-        traceInputCommand({ source: 'touch', target: 'main', command: 'menu-event', result: 'executed' })
-        this.menuSystem.toggle(this.getMenuStats())
-      }
+      this.toggleSystemMenu('touch')
     }, () => {
       menuBtn.style.background = 'rgba(0,0,0,0.35)'
     })
     this.mobileButtons.menu = menuBtn
 
-    // Inventory button 🎒 (upper-right, below menu)
+    // Quick-menu button 🎒 (upper-right, below menu) — Items + Abilities ring; tap again to close
     const existingInvBtn = document.getElementById('mobile-inventory-btn')
     if (existingInvBtn) existingInvBtn.remove()
     const invBtn = document.createElement('button')
@@ -2339,19 +2344,7 @@ class IntegratedThreeJSApp {
     document.body.appendChild(invBtn)
     bindPress(invBtn, () => {
       invBtn.style.background = 'rgba(255,216,102,0.2)'
-      if (this.inventoryDisplay && !this.battleSystem?.isBattleActive() && !this.itemPickupSystem?.isBusy()) {
-        traceInputCommand({ source: 'touch', target: 'main', command: 'inventory', result: 'executed' })
-        if (this.dialogueManager?.isDialogueActive()) {
-          // Open/close vertical ring during dialogue
-          if (this.inventoryDisplay.isInventoryActive()) {
-            this.inventoryDisplay.close()
-          } else {
-            this.inventoryDisplay.open('dialogue')
-          }
-        } else {
-          this.inventoryDisplay.toggle()
-        }
-      }
+      this.toggleQuickMenu('touch')
     }, () => {
       invBtn.style.background = 'rgba(0,0,0,0.35)'
     })
@@ -3025,51 +3018,16 @@ void main() {
             this.togglePause()
           }
           break
-        case 'm':
-          // M key — toggle Menu Event state
-          if (
-            !this.pauseOverlay.isVisible() &&
-            !this.itemPickupSystem?.isBusy() &&
-            !this.dialogueManager?.isDialogueActive() &&
-            !this.battleSystem?.isBattleActive() &&
-            this.menuSystem
-          ) {
+        case 'j':
+          // J (gamepad X) — quick-menu ring: Items + Abilities tiers. Same key closes it.
+          if (!event.repeat && !(event.target instanceof HTMLInputElement) && this.toggleQuickMenu('keyboard')) {
             event.preventDefault()
-            traceInputCommand({ source: 'keyboard', target: 'main', command: 'menu-event', result: 'executed' })
-            this.menuSystem.toggle(this.getMenuStats())
-          }
-          break
-        case 'q':
-        case 'r':
-          // Q — field ability menu; R — recast last field ability (battle handles its own Q)
-          if (!event.repeat && this.canUseFieldAbilities() && !(event.target instanceof HTMLInputElement)) {
-            event.preventDefault()
-            traceInputCommand({ source: 'keyboard', target: 'main', command: event.key.toLowerCase() === 'q' ? 'ability-menu' : 'ability-recast', result: 'executed' })
-            if (event.key.toLowerCase() === 'q') this.abilityRuntime!.openFieldMenu()
-            else this.abilityRuntime!.recastLast()
           }
           break
         case 'i':
-          // I key — toggle Inventory (navigation mode); open/close during dialogue (dialogue mode)
-          if (
-            !this.pauseOverlay.isVisible() &&
-            !this.itemPickupSystem?.isBusy() &&
-            !this.battleSystem?.isBattleActive() &&
-            !this.menuSystem?.isMenuActive() &&
-            this.inventoryDisplay
-          ) {
+          // I (gamepad Y) — system Menu. Same key closes it.
+          if (!event.repeat && !(event.target instanceof HTMLInputElement) && this.toggleSystemMenu('keyboard')) {
             event.preventDefault()
-            traceInputCommand({ source: 'keyboard', target: 'main', command: 'inventory', result: 'executed' })
-            if (this.dialogueManager?.isDialogueActive()) {
-              // Open vertical inventory ring during dialogue without unpausing the world
-              if (this.inventoryDisplay.isInventoryActive()) {
-                this.inventoryDisplay.close()
-              } else {
-                this.inventoryDisplay.open('dialogue')
-              }
-            } else {
-              this.inventoryDisplay.toggle()
-            }
           }
           break
       }
@@ -3511,12 +3469,13 @@ void main() {
       // Menu / navigation inventory / item pickup: world simulation frozen, clock + UI keep running.
       const inMenu = (this.menuSystem?.isMenuActive() ?? false) ||
         (this.inventoryDisplay?.freezesWorld() ?? false) ||
-        (this.abilityRuntime?.freezesWorld() ?? false) ||
+        (this.abilityRuntime?.isPickerOpen() ?? false) ||
         (this.itemPickupSystem?.isBusy() ?? false)
       if (!inMenu) {
         this.playerController.update(deltaTime)
-      } else if (this.inventoryDisplay?.freezesWorld()) {
-        this.playerController.updateTouchCamera()
+      } else {
+        this.playerController.suppressHeldActions()
+        if (this.inventoryDisplay?.freezesWorld()) this.playerController.updateTouchCamera()
       }
 
       // Update dominant light selection for the character shader
@@ -3726,14 +3685,12 @@ void main() {
       input.jump ||
       input.run ||
       input.action ||
-      input.cancel ||
       input.cameraMode ||
-      input.select ||
       input.menu ||
       input.confirmPressed ||
-      input.actionPressed ||
-      input.itemPressed ||
-      input.abilityPressed ||
+      input.fightPressed ||
+      input.quickMenuPressed ||
+      input.systemMenuPressed ||
       input.navigateY !== 0 ||
       input.navigateX !== 0
     )
@@ -3746,23 +3703,53 @@ void main() {
       jump: false,
       run: false,
       action: false,
-      cancel: false,
       cameraMode: false,
-      select: false,
       menu: false,
       confirmPressed: false,
-      actionPressed: false,
-      itemPressed: false,
-      abilityPressed: false,
+      fightPressed: false,
+      quickMenuPressed: false,
+      systemMenuPressed: false,
       navigateY: 0,
       navigateX: 0,
     }
   }
 
+  /**
+   * J / gamepad X — the quick-menu ring (Items + Abilities tiers). The same
+   * control opens and closes it; there is no cancel button.
+   * Field → 'navigation' ring · dialogue → 'dialogue' ring (items only) · battle → battle ring.
+   */
+  private toggleQuickMenu(source: 'keyboard' | 'gamepad' | 'touch'): boolean {
+    const inv = this.inventoryDisplay
+    if (!inv || this.pauseManager.getPaused() || this.pauseOverlay.isVisible()) return false
+    if (this.menuSystem?.isMenuActive() || this.itemPickupSystem?.isBusy() || this.abilityRuntime?.isPickerOpen()) return false
+    if (this.battleSystem?.isBattleActive()) return this.battleSystem.toggleQuickMenu(source)
+    traceInputCommand({ source, target: 'main', command: 'quick-menu', result: 'executed' })
+    if (inv.isInventoryActive()) inv.close()
+    else inv.open(this.dialogueManager?.isDialogueActive() ? 'dialogue' : 'navigation')
+    return true
+  }
+
+  /** I / gamepad Y / ≡ — the system Menu. Same control opens and closes it. */
+  private toggleSystemMenu(source: 'keyboard' | 'gamepad' | 'touch'): boolean {
+    const menu = this.menuSystem
+    if (!menu || this.pauseManager.getPaused() || this.pauseOverlay.isVisible()) return false
+    if (!menu.isMenuActive() && (
+      this.itemPickupSystem?.isBusy() ||
+      this.dialogueManager?.isDialogueActive() ||
+      this.battleSystem?.isBattleActive() ||
+      this.inventoryDisplay?.isInventoryActive() ||
+      this.abilityRuntime?.isPickerOpen()
+    )) return false
+    traceInputCommand({ source, target: 'main', command: 'system-menu', result: 'executed' })
+    menu.toggle(this.getMenuStats())
+    return true
+  }
+
   /** Field abilities are usable only while freely exploring. */
   private canUseFieldAbilities(): boolean {
     return !!this.abilityRuntime &&
-      !this.abilityRuntime.isMenuOpen() &&
+      !this.abilityRuntime.isPickerOpen() &&
       !this.pauseOverlay.isVisible() &&
       !this.pauseManager.getPaused() &&
       !this.itemPickupSystem?.isBusy() &&
@@ -3772,17 +3759,20 @@ void main() {
       !this.inventoryDisplay?.isInventoryActive()
   }
 
+  /**
+   * Gamepad routing while a modal owns input. Returns true when the input was
+   * consumed (the caller then skips its own X/Y toggles for this frame, so a
+   * press that closes a menu can't immediately reopen it).
+   */
   private handleModalGamepadInput(input: GamepadPlayerInput): boolean {
     let consumed = false
 
-    // Ability menu (field or battle) sits above every other modal
-    const abilityMenu = this.abilityRuntime?.menu
-    if (abilityMenu?.isOpen()) {
-      if (input.navigateY > 0) abilityMenu.handleNavigate(-1)
-      if (input.navigateY < 0) abilityMenu.handleNavigate(1)
-      if (input.navigateX !== 0) abilityMenu.handleCategory(input.navigateX > 0 ? 1 : -1)
-      if (input.confirmPressed || input.actionPressed) abilityMenu.confirm()
-      if (input.cancel || input.abilityPressed) abilityMenu.cancel()
+    // Destination chooser (Teleport) sits above everything: ◀▶ + confirm only.
+    const picker = this.abilityRuntime?.picker
+    if (picker?.isOpen()) {
+      const dir = input.navigateX || -input.navigateY
+      if (dir) picker.navigate(dir > 0 ? 1 : -1)
+      if (input.confirmPressed) picker.confirm()
       return true
     }
 
@@ -3791,25 +3781,33 @@ void main() {
       return true
     }
 
-    // Inventory display (pauses world, so check first)
+    // Quick-menu ring: ◀▶ slots, ▲▼ tiers, A use, X close.
     if (this.inventoryDisplay?.isInventoryActive()) {
-      if (input.navigateY > 0) consumed = this.inventoryDisplay.handleNavigateInput(-1) || consumed
-      if (input.navigateY < 0) consumed = this.inventoryDisplay.handleNavigateInput(1) || consumed
-      if (input.confirmPressed) consumed = this.inventoryDisplay.handleConfirmInput() || consumed
-      if (input.cancel || input.itemPressed) consumed = this.inventoryDisplay.handleCancelInput() || consumed
-      return consumed
+      if (input.navigateX !== 0) this.inventoryDisplay.handleNavigateInput(input.navigateX > 0 ? 1 : -1)
+      if (input.navigateY !== 0) this.inventoryDisplay.handleTierInput(input.navigateY > 0 ? 1 : -1)
+      if (input.confirmPressed) this.inventoryDisplay.handleConfirmInput()
+      if (input.quickMenuPressed) {
+        if (this.battleSystem?.isBattleActive()) this.battleSystem.toggleQuickMenu('gamepad')
+        else this.inventoryDisplay.close()
+      }
+      return true
     }
 
+    // System Menu: ◀▶ cards, ▲▼ rows, A select, Y close.
+    if (this.menuSystem?.isMenuActive()) {
+      if (input.navigateX !== 0) this.menuSystem.handleCardNavigate(input.navigateX > 0 ? 1 : -1)
+      if (input.navigateY !== 0) this.menuSystem.handleRowNavigate(input.navigateY > 0 ? -1 : 1)
+      if (input.confirmPressed) this.menuSystem.handleConfirm()
+      if (input.systemMenuPressed) this.menuSystem.close()
+      return true
+    }
+
+    // Battle: ◀▶ (or ▲▼) action → A → ◀▶ target → A. X opens the ring.
     if (this.battleSystem?.isBattleActive()) {
-      if (input.navigateY > 0) consumed = this.battleSystem.handleNavigateInput(-1, 'gamepad') || consumed
-      if (input.navigateY < 0) consumed = this.battleSystem.handleNavigateInput(1, 'gamepad') || consumed
-      if (input.navigateX > 0) consumed = this.battleSystem.handleClusterNavigate(1, 'gamepad') || consumed
-      if (input.navigateX < 0) consumed = this.battleSystem.handleClusterNavigate(-1, 'gamepad') || consumed
-      if (input.actionPressed) consumed = this.battleSystem.handleDirectActionInput('attack', 'gamepad') || consumed
-      if (input.confirmPressed) consumed = this.battleSystem.handleDirectActionInput('guard', 'gamepad') || consumed
-      if (input.itemPressed) consumed = this.battleSystem.handleDirectActionInput('item', 'gamepad') || consumed
-      if (input.abilityPressed) consumed = this.battleSystem.handleDirectActionInput('ability', 'gamepad') || consumed
-      if (input.cancel) consumed = this.battleSystem.handleCancelInput('gamepad') || consumed
+      const dir = input.navigateX || -input.navigateY
+      if (dir) consumed = this.battleSystem.handleHorizontalInput(dir > 0 ? 1 : -1, 'gamepad') || consumed
+      if (input.confirmPressed) consumed = this.battleSystem.handleConfirmActionButton('gamepad') || consumed
+      if (input.quickMenuPressed) consumed = this.battleSystem.toggleQuickMenu('gamepad') || consumed
       return consumed
     }
 
@@ -3819,7 +3817,6 @@ void main() {
       if (input.navigateX > 0) consumed = this.dialogueManager.handleClusterNavigate(1, 'gamepad') || consumed
       if (input.navigateX < 0) consumed = this.dialogueManager.handleClusterNavigate(-1, 'gamepad') || consumed
       if (input.confirmPressed) consumed = this.dialogueManager.handleConfirmInput('gamepad') || consumed
-      if (input.cancel) consumed = this.dialogueManager.handleCancelInput('gamepad') || consumed
       return consumed
     }
 
@@ -3833,6 +3830,7 @@ void main() {
     this.dialogueManager?.setInputMode(mode)
     this.battleSystem?.setInputMode(mode)
     this.inventoryDisplay?.setInputMode(mode)
+    this.menuSystem?.setInputMode(mode)
     this.itemPickupSystem?.setInputMode(mode)
     this.refreshMobileControlState()
   }

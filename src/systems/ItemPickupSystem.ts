@@ -192,7 +192,7 @@ export class ItemPickupSystem {
 
   private handleKey(e: KeyboardEvent): void {
     if (this.state !== 'showcase' || e.repeat || this.isPaused()) return
-    if (e.code === 'KeyJ' || e.code === 'Space') {
+    if (e.code === 'KeyK') {
       e.preventDefault()
       this.handleConfirmInput('keyboard')
     }
@@ -322,7 +322,7 @@ export class ItemPickupSystem {
     switch (this.inputMode) {
       case 'touch': return '[Tap to continue]'
       case 'gamepad': return '[Press A to continue]'
-      default: return '[Press J to continue]'
+      default: return '[Press K to continue]'
     }
   }
 

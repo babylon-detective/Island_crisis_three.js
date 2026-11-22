@@ -310,11 +310,7 @@ export class DialogueManager {
       return
     }
 
-    if (e.code === 'KeyL' || e.code === 'Escape') {
-      e.preventDefault()
-      this.handleCancelInput('keyboard')
-      return
-    }
+    // No cancel key: leave via a "Goodbye"-style choice (universal confirm only).
 
     // Number keys 1-9 pick a choice directly
     if (e.code.startsWith('Digit')) {
@@ -935,7 +931,7 @@ export class DialogueManager {
       case 'gamepad':
         return 'A. TALK'
       default:
-        return 'J. TALK'
+        return 'K. TALK'
     }
   }
 
@@ -946,7 +942,7 @@ export class DialogueManager {
       case 'gamepad':
         return '[Press A to continue]'
       default:
-        return '[Press J to continue]'
+        return '[Press K to continue]'
     }
   }
 

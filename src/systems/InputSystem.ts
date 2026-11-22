@@ -45,18 +45,22 @@ interface GamepadState {
 export interface GamepadPlayerInput {
   movement: THREE.Vector2
   camera: THREE.Vector2
+  /** Held A — universal confirm / talk (keyboard K). */
   jump: boolean
   run: boolean
+  /** Held B — fight (keyboard L). */
   action: boolean
-  cancel: boolean
   cameraMode: boolean
-  select: boolean
+  /** Start — pause. */
   menu: boolean
+  /** A — universal confirm (keyboard K). */
   confirmPressed: boolean
-  actionPressed: boolean
-  itemPressed: boolean
-  /** RB — ability menu (field) / ABL action (battle). */
-  abilityPressed: boolean
+  /** B — fight (keyboard L). */
+  fightPressed: boolean
+  /** X — toggle the quick-menu ring (keyboard J). */
+  quickMenuPressed: boolean
+  /** Y — toggle the system Menu (keyboard I). */
+  systemMenuPressed: boolean
   navigateY: number
   navigateX: number
 }
@@ -338,27 +342,24 @@ class GamepadInputHandler extends BaseInputHandler {
     // Button states
     const jump = gamepad.buttons.a
     const run = gamepad.buttons.ls // Hold left stick (L3) to run (like SHIFT on keyboard)
-    const action = gamepad.buttons.x
+    // Face buttons mirror keyboard J I K L → X Y A B
+    const action = gamepad.buttons.b
     const confirmPressed = this.wasButtonPressed('a', gamepad)
-    const actionPressed = this.wasButtonPressed('x', gamepad)
-    const itemPressed = this.wasButtonPressed('y', gamepad)
-    const abilityPressed = this.wasButtonPressed('rb', gamepad)
-    const cancel = this.wasButtonPressed('b', gamepad)
+    const fightPressed = this.wasButtonPressed('b', gamepad)
+    const quickMenuPressed = this.wasButtonPressed('x', gamepad)
+    const systemMenuPressed = this.wasButtonPressed('y', gamepad)
     const cameraMode = this.wasButtonPressed('rs', gamepad) // Right stick (R3) to toggle camera (like C key)
-    const select = this.wasButtonPressed('select', gamepad) // Select/Back button for view cycle
     const menu = this.wasButtonPressed('start', gamepad) // Start button for menu/pause
     const navigateY = this.getDiscreteNavigateY(gamepad)
     const navigateX = this.getDiscreteNavigateX(gamepad)
 
-    if (confirmPressed || actionPressed || itemPressed || abilityPressed || cancel || cameraMode || select || menu || navigateY !== 0 || navigateX !== 0) {
+    if (confirmPressed || fightPressed || quickMenuPressed || systemMenuPressed || cameraMode || menu || navigateY !== 0 || navigateX !== 0) {
       const commands: string[] = []
       if (confirmPressed) commands.push('confirm')
-      if (actionPressed) commands.push('action')
-      if (itemPressed) commands.push('item')
-      if (abilityPressed) commands.push('ability')
-      if (cancel) commands.push('cancel')
+      if (fightPressed) commands.push('fight')
+      if (quickMenuPressed) commands.push('quick-menu')
+      if (systemMenuPressed) commands.push('system-menu')
       if (cameraMode) commands.push('camera-mode')
-      if (select) commands.push('select')
       if (menu) commands.push('menu')
       if (navigateY > 0) commands.push('navigate-up')
       if (navigateY < 0) commands.push('navigate-down')
@@ -382,14 +383,12 @@ class GamepadInputHandler extends BaseInputHandler {
         jump,
         run,
         action,
-        cancel,
         cameraMode,
-        select,
         menu,
         confirmPressed,
-        actionPressed,
-        itemPressed,
-        abilityPressed,
+        fightPressed,
+        quickMenuPressed,
+        systemMenuPressed,
         navigateY,
         navigateX
       })

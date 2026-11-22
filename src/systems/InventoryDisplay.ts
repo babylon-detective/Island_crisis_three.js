@@ -1,15 +1,25 @@
 /**
- * InventoryDisplay — 3-D circular item display around the player.
+ * InventoryDisplay — the 3-D QUICK MENU around the player (J / gamepad X).
  *
- * Navigation mode:  keeps the live camera view; freezesWorld() tells the game
- *   loop to suspend player/NPC simulation while the global clock keeps running.
- *   Player stays stationary with idle animation playing. The global pause sits
- *   above this module and freezes it too.  Items are placed
- *   on the vertices of a rotating circle around the player as 3-D polygon
- *   primitives (cube, cone, sphere …) that spin on their own axis.
+ * Tiers: one ring per category, stacked vertically.
+ *   ITEMS      (lower ring) — every inventory slot.
+ *   ABILITIES  (upper ring) — abilities for the current loop:
+ *                field mode  → abilities with a field expression,
+ *                battle mode → abilities with a battle expression.
  *
- * Battle / Dialogue mode:  camera cuts to the player (attackerFocus-style),
- *   items are displayed the same way, and on confirm the camera returns.
+ * Controls (no cancel button — every ring ends with a "Close" slot):
+ *   ← → / A D      move within the active ring
+ *   ↑ ↓ / W S      switch ring (tier)
+ *   K / gamepad A  confirm the highlighted slot
+ *   J / gamepad X  toggle the quick menu (handled by main.ts)
+ *   Touch          ◀ ▶ / ▲ ▼ buttons, Use button, or swipe
+ *
+ * Navigation mode: keeps the live camera; freezesWorld() tells the game loop
+ *   to suspend player/NPC simulation. Field abilities are cast on confirm and
+ *   the ring closes on success so the effect is visible.
+ * Battle mode: camera cuts to the player; choosing an item or an ability
+ *   closes the ring and reports a QuickMenuResult to the caller (BattleSystem).
+ * Dialogue mode: items only.
  */
 
 import * as THREE from 'three'
@@ -21,23 +31,78 @@ import type { SoundSystem } from './SoundSystem'
 import type { PlayerStatsSystem } from './PlayerStatsSystem'
 
 type ActiveInputMode = 'touch' | 'gamepad' | 'keyboard' | 'mouse'
+export type QuickMenuMode = 'navigation' | 'battle' | 'dialogue'
+export type QuickMenuTier = 'items' | 'abilities'
+
+/** What the player picked when the ring closed (battle mode). */
+export type QuickMenuResult =
+  | { type: 'none' }
+  | { type: 'item'; itemId: string }
+  | { type: 'ability'; abilityId: string }
+
+export interface QuickAbilityEntry {
+  id: string
+  name: string
+  icon: string
+  color: number
+  cost: number
+  summary: string
+  /** Null when castable now, otherwise the reason it is not. */
+  blockedReason: string | null
+}
+
+/** Supplies the ABILITIES tier — implemented by AbilityRuntime glue in main.ts. */
+export interface QuickAbilitySource {
+  list(context: 'field' | 'battle'): QuickAbilityEntry[]
+  castField(id: string): { ok: boolean; message: string }
+  getEPLabel(): string
+}
+
+export interface QuickMenuOpenOptions {
+  startTier?: QuickMenuTier
+  /** Battle mode: receives the chosen item/ability (or none) when the ring closes. */
+  onResult?: (result: QuickMenuResult) => void
+}
+
+interface RingSlot {
+  kind: 'item' | 'ability' | 'close'
+  key: string
+  title: string
+  desc: string
+  blockedReason?: string | null
+  item?: InventorySlot
+  ability?: QuickAbilityEntry
+}
+
+interface Ring {
+  tier: QuickMenuTier
+  title: string
+  color: number
+  slots: RingSlot[]
+  selected: number
+  group: THREE.Group
+  line: THREE.LineLoop
+  objects: THREE.Object3D[]
+  labels: THREE.Sprite[]
+  currentYaw: number
+  targetYaw: number
+  radius: number
+  y: number
+}
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-const CIRCLE_RADIUS = 2.2
 const CIRCLE_SEGMENTS = 64
-const CIRCLE_COLOR = 0xffd866
-const CIRCLE_OPACITY = 0.45
 const ITEM_MESH_SCALE = 0.35
-const SLOT_Y_OFFSET = 1.0          // height above the circle plane (navigation mode)
-const SPIN_SPEED = 1.5             // radians/sec for item self-rotation
-const ORBIT_SPEED = 0.15           // radians/sec for auto-orbit (battle/dialogue mode)
-const RING_LERP_SPEED = 8.0        // radians/sec — ring snaps to new selection (navigation)
-const SIDE_OFFSET = 2.5            // world units to player's right (battle/dialogue)
-const SIDE_OFFSET_Y = 0.8          // height offset for side ring (battle/dialogue)
+const SPIN_SPEED = 1.5
+const RING_LERP_SPEED = 8.0
 const OVERLAY_Z = 12150
+const TIER_LAYOUT: Record<QuickMenuTier, { radius: number; y: number; color: number; title: string }> = {
+  items:     { radius: 2.2, y: 1.0, color: 0xffd866, title: 'Items' },
+  abilities: { radius: 1.8, y: 2.15, color: 0x9fd8ff, title: 'Abilities' },
+}
 
-// ─── InventoryDisplay ────────────────────────────────────────────────────────
+// ─── InventoryDisplay (quick menu) ───────────────────────────────────────────
 
 export class InventoryDisplay {
   private scene: THREE.Scene
@@ -45,51 +110,46 @@ export class InventoryDisplay {
   private cameraManager: CameraManager
   private playerController: PlayerController
   private isPaused: () => boolean = () => false
-
-  private isActive = false
-  private selectedIndex = 0
-  private mode: 'navigation' | 'battle' | 'dialogue' = 'navigation'
-
-  // 3-D objects
-  private circleGroup: THREE.Group | null = null   // inner group: holds ring + meshes
-  private tiltGroup: THREE.Group | null = null     // outer group: tilt + side-offset (battle/dialogue)
-  private circleLine: THREE.LineLoop | null = null
-  private slotMeshes: THREE.Mesh[] = []
-  private slotLabels: THREE.Sprite[] = []          // quantity badges
-
-  // Ring orientation tracking (navigation mode)
-  private frontYaw: number = 0        // player facing yaw captured at open() time
   private soundSystem: SoundSystem | null = null
   private playerStats: PlayerStatsSystem | null = null
-  private currentRingYaw: number = 0  // animated current Y rotation
-  private targetRingYaw: number = 0   // destination Y rotation for current selection
+  private abilitySource: QuickAbilitySource | null = null
+
+  private isActive = false
+  private mode: QuickMenuMode = 'navigation'
+  private root: THREE.Group | null = null
+  private rings: Ring[] = []
+  private activeRing = 0
+  private frontYaw = 0
+  /** Remembered tier/slot per mode so reopening lands where the player left off. */
+  private memory: Record<QuickMenuMode, { tier: QuickMenuTier; index: Partial<Record<QuickMenuTier, number>> }> = {
+    navigation: { tier: 'items', index: {} },
+    battle: { tier: 'items', index: {} },
+    dialogue: { tier: 'items', index: {} },
+  }
 
   // DOM overlay
   private overlayRoot: HTMLDivElement | null = null
+  private overlayTitle: HTMLDivElement | null = null
   private overlayName: HTMLDivElement | null = null
   private overlayDesc: HTMLDivElement | null = null
   private overlayHint: HTMLDivElement | null = null
+  private statusTimer: number | null = null
 
-  // Input
   private inputMode: ActiveInputMode = 'keyboard'
   private boundKeyDown: ((e: KeyboardEvent) => void) | null = null
   private boundKeyUp: ((e: KeyboardEvent) => void) | null = null
-
-  // Prevent repeated confirm while key is held
   private confirmConsumed = false
-
-  // Touch state for swipe detection
   private touchStartX = 0
   private touchStartY = 0
-
-  // Document-level touch listeners for inventory swipe (added when open, removed when closed).
-  // Using document rather than the panel lets the canvas also receive the same touches so
-  // camera look continues to work while the inventory is visible.
   private boundDocTouchStart: ((e: TouchEvent) => void) | null = null
   private boundDocTouchEnd: ((e: TouchEvent) => void) | null = null
 
-  // Callback fired when the display closes (used by BattleSystem to resume)
   private onCloseCallback: (() => void) | null = null
+  private onResultCallback: ((r: QuickMenuResult) => void) | null = null
+  private pendingResult: QuickMenuResult = { type: 'none' }
+
+  /** Extra item-effect handling (EP restore, status cures) owned by other systems. */
+  private itemEffectHook: ((effects: Array<{ stat: string; value: number }>) => void) | null = null
 
   constructor(
     scene: THREE.Scene,
@@ -103,28 +163,20 @@ export class InventoryDisplay {
     this.playerController = playerController
   }
 
-  public setPauseChecker(isPaused: () => boolean): void {
-    this.isPaused = isPaused
-  }
+  public setPauseChecker(isPaused: () => boolean): void { this.isPaused = isPaused }
+  public setSoundSystem(sound: SoundSystem): void { this.soundSystem = sound }
+  public setPlayerStats(stats: PlayerStatsSystem): void { this.playerStats = stats }
+  public setAbilitySource(source: QuickAbilitySource): void { this.abilitySource = source }
+  public setItemEffectHook(fn: (effects: Array<{ stat: string; value: number }>) => void): void { this.itemEffectHook = fn }
 
   /** True when the display should suspend player/NPC simulation (navigation mode only). */
-  public freezesWorld(): boolean {
-    return this.isActive && this.mode === 'navigation'
-  }
-
-  public setSoundSystem(sound: SoundSystem): void {
-    this.soundSystem = sound
-  }
-
-  public setPlayerStats(stats: PlayerStatsSystem): void {
-    this.playerStats = stats
-  }
-
-  // ── Public API ────────────────────────────────────────────────────────────
-
+  public freezesWorld(): boolean { return this.isActive && this.mode === 'navigation' }
   public isInventoryActive(): boolean { return this.isActive }
-
-  public setInputMode(mode: ActiveInputMode): void { this.inputMode = mode }
+  public getMode(): QuickMenuMode { return this.mode }
+  public setInputMode(mode: ActiveInputMode): void {
+    this.inputMode = mode
+    this.updateInfo()
+  }
 
   public toggle(): void {
     if (this.isPaused()) return
@@ -133,76 +185,43 @@ export class InventoryDisplay {
   }
 
   /**
-   * Open the inventory display.
-   * @param mode  'navigation' keeps the live camera; 'battle'/'dialogue'
-   *              cuts the camera to the player and restores on close.
-   * @param onClose  optional callback fired when the display closes.
+   * Open the quick menu.
+   * @param mode     'navigation' keeps the live camera; 'battle'/'dialogue' cut to the player.
+   * @param onClose  fired after the ring closes (any reason).
    */
-  public open(mode: 'navigation' | 'battle' | 'dialogue' = 'navigation', onClose?: () => void): void {
+  public open(mode: QuickMenuMode = 'navigation', onClose?: () => void, options: QuickMenuOpenOptions = {}): void {
     if (this.isActive) return
     this.isActive = true
-    this.selectedIndex = 0
     this.mode = mode
     this.onCloseCallback = onClose ?? null
+    this.onResultCallback = options.onResult ?? null
+    this.pendingResult = { type: 'none' }
     this.soundSystem?.playUISfx('menuOpen')
 
-    // In battle/dialogue, cut camera to the player
-    if (mode === 'battle' || mode === 'dialogue') {
-      this.cameraManager.battleCutTo('playerCloseUp')
-    }
+    if (mode === 'battle' || mode === 'dialogue') this.cameraManager.battleCutTo('playerCloseUp')
 
-    const playerPos = this.playerController.getPosition()
     this.frontYaw = this.playerController.getFacingYaw()
+    this.root = new THREE.Group()
+    this.root.position.copy(this.playerController.getPosition())
+    this.root.position.y += 0.05
+    this.scene.add(this.root)
 
-    // Build 3-D circle + item meshes
-    this.buildCircleGroup(playerPos)
-
-    // Set initial ring rotation so slot 0 is already at its facing position (all modes)
-    this.computeTargetRingYaw()
-    this.currentRingYaw = this.targetRingYaw
-    if (this.circleGroup) {
-      this.circleGroup.rotation.y = this.currentRingYaw
+    const tiers: QuickMenuTier[] = mode === 'dialogue' || !this.abilitySource ? ['items'] : ['items', 'abilities']
+    this.rings = tiers.map(t => this.createRing(t))
+    const startTier = options.startTier ?? this.memory[mode].tier
+    this.activeRing = Math.max(0, this.rings.findIndex(r => r.tier === startTier))
+    for (const ring of this.rings) {
+      this.populateRing(ring)
+      ring.selected = Math.min(this.memory[mode].index[ring.tier] ?? 0, ring.slots.length - 1)
+      this.computeTargetYaw(ring)
+      ring.currentYaw = ring.targetYaw
+      ring.group.rotation.y = ring.currentYaw
     }
 
-    this.buildSlotMeshes()
-
-    // DOM overlay
     this.buildOverlay()
-    this.updateSelection()
-
-    // Input
-    this.boundKeyDown = (e: KeyboardEvent) => this.handleKey(e)
-    this.boundKeyUp = (e: KeyboardEvent) => this.handleKeyUp(e)
-    document.addEventListener('keydown', this.boundKeyDown)
-    document.addEventListener('keyup', this.boundKeyUp)
-
-    // Document-level swipe detection for mobile item navigation.
-    // The panel itself has pointer-events:none so these touches also reach the
-    // canvas, keeping camera look fully functional during inventory.
-    this.boundDocTouchStart = (e: TouchEvent) => {
-      if (!this.isActive) return
-      this.touchStartX = e.changedTouches[0].clientX
-      this.touchStartY = e.changedTouches[0].clientY
-    }
-    this.boundDocTouchEnd = (e: TouchEvent) => {
-      if (!this.isActive || this.isPaused()) return
-      // Only treat as an inventory swipe if the gesture started in the bottom
-      // panel region (lower 35 % of the screen).
-      if (this.touchStartY < window.innerHeight * 0.65) return
-      const dx = e.changedTouches[0].clientX - this.touchStartX
-      const dy = e.changedTouches[0].clientY - this.touchStartY
-      const absDx = Math.abs(dx)
-      const absDy = Math.abs(dy)
-      if (absDx > 40 && absDx > absDy) {
-        this.navigate(dx < 0 ? 1 : -1)
-      } else if (absDy > 40 && absDy > absDx) {
-        this.navigate(dy < 0 ? 1 : -1)
-      }
-    }
-    document.addEventListener('touchstart', this.boundDocTouchStart, { passive: true })
-    document.addEventListener('touchend', this.boundDocTouchEnd, { passive: true })
-
-    console.log(`🎒 Inventory opened (${mode})`)
+    this.refreshHighlight()
+    this.bindInput()
+    console.log(`🎒 Quick menu opened (${mode})`)
   }
 
   public close(): void {
@@ -210,167 +229,175 @@ export class InventoryDisplay {
     this.isActive = false
     this.soundSystem?.playUISfx('menuClose')
 
-    // Remove 3-D objects
-    this.removeCircleGroup()
-    this.removeSlotMeshes()
+    const mem = this.memory[this.mode]
+    const ring = this.rings[this.activeRing]
+    if (ring) mem.tier = ring.tier
+    for (const r of this.rings) mem.index[r.tier] = r.selected
 
-    // DOM
+    for (const r of this.rings) this.disposeRing(r)
+    this.rings = []
+    if (this.root) this.scene.remove(this.root)
+    this.root = null
     this.removeOverlay()
+    this.unbindInput()
 
-    // Input
-    if (this.boundKeyDown) {
-      document.removeEventListener('keydown', this.boundKeyDown)
-      this.boundKeyDown = null
-    }
-    if (this.boundKeyUp) {
-      document.removeEventListener('keyup', this.boundKeyUp)
-      this.boundKeyUp = null
-    }
-    if (this.boundDocTouchStart) {
-      document.removeEventListener('touchstart', this.boundDocTouchStart)
-      this.boundDocTouchStart = null
-    }
-    if (this.boundDocTouchEnd) {
-      document.removeEventListener('touchend', this.boundDocTouchEnd)
-      this.boundDocTouchEnd = null
-    }
-    this.confirmConsumed = false
-
-    // Camera: return to default for the mode
-    if (this.mode === 'battle') {
+    if (this.mode === 'battle' && this.pendingResult.type !== 'ability') {
       this.cameraManager.battleCutTo('attackerFocus')
-    } else if (this.mode === 'dialogue') {
-      // dialogue camera is managed by DialogueManager, nothing to do
     }
 
-    // Fire callback
-    if (this.onCloseCallback) {
-      this.onCloseCallback()
-      this.onCloseCallback = null
-    }
-
-    console.log('🎒 Inventory closed')
+    const result = this.pendingResult
+    const onResult = this.onResultCallback
+    const onClose = this.onCloseCallback
+    this.onResultCallback = null
+    this.onCloseCallback = null
+    onResult?.(result)
+    onClose?.()
+    console.log('🎒 Quick menu closed')
   }
 
-  /**
-   * Called every frame while not globally paused to spin items and rotate the ring.
-   * All modes: ring lerps to bring the selected item to its designated facing position.
-   *   Navigation  → selected item faces the player (front of flat horizontal ring).
-   *   Battle/Dialogue → selected item rises to the top of the upright vertical ring.
-   */
+  /** Spin slot objects and ease every ring toward its selection. */
   public update(dt: number): void {
-    if (!this.isActive || !this.circleGroup) return
-
-    {
-      // All modes: smoothly rotate ring toward target
-      let delta = this.targetRingYaw - this.currentRingYaw
-      // Wrap delta to shortest arc [-PI, PI]
+    if (!this.isActive) return
+    for (const ring of this.rings) {
+      let delta = ring.targetYaw - ring.currentYaw
       delta = ((delta + Math.PI) % (Math.PI * 2)) - Math.PI
       if (delta < -Math.PI) delta += Math.PI * 2
-      this.currentRingYaw += delta * Math.min(1, RING_LERP_SPEED * dt)
-      this.circleGroup.rotation.y = this.currentRingYaw
-    }
-
-    // Spin each item mesh on its own local axes
-    for (const mesh of this.slotMeshes) {
-      mesh.rotation.y += SPIN_SPEED * dt
-      mesh.rotation.x += SPIN_SPEED * 0.3 * dt
-    }
-  }
-
-  // ── Input handling ────────────────────────────────────────────────────────
-
-  private handleKey(e: KeyboardEvent): void {
-    if (!this.isActive || this.isPaused()) return
-    const slots = this.itemSystem.getInventory()
-
-    // Stop propagation so BattleSystem / DialogueSystem don't also handle this key
-    e.stopPropagation()
-
-    if (e.code === 'Escape' || e.code === 'KeyI' || e.code === 'KeyL') {
-      e.preventDefault()
-      this.close()
-      return
-    }
-    if (slots.length === 0) return
-
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowDown' || e.code === 'KeyS') {
-      e.preventDefault()
-      this.navigate(-1)
-    } else if (e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'ArrowUp' || e.code === 'KeyW') {
-      e.preventDefault()
-      this.navigate(1)
-    } else if (e.code === 'KeyJ') {
-      e.preventDefault()
-      if (!this.confirmConsumed) {
-        this.confirmConsumed = true
-        this.useSelected()
+      ring.currentYaw += delta * Math.min(1, RING_LERP_SPEED * dt)
+      ring.group.rotation.y = ring.currentYaw
+      for (const obj of ring.objects) {
+        if (obj instanceof THREE.Mesh) {
+          obj.rotation.y += SPIN_SPEED * dt
+          obj.rotation.x += SPIN_SPEED * 0.3 * dt
+        }
       }
     }
   }
 
-  private handleKeyUp(e: KeyboardEvent): void {
-    if (e.code === 'KeyJ') {
-      this.confirmConsumed = false
-    }
-  }
+  // ── Public input API (gamepad / touch routing from main.ts) ─────────────
 
+  /** Left/right within the active ring. */
   public handleNavigateInput(dir: number): boolean {
     if (!this.isActive || this.isPaused()) return false
     this.navigate(dir)
     return true
   }
 
+  /** Up/down between rings (dir > 0 = up). */
+  public handleTierInput(dir: number): boolean {
+    if (!this.isActive || this.isPaused()) return false
+    this.switchTier(dir)
+    return true
+  }
+
   public handleConfirmInput(): boolean {
     if (!this.isActive || this.isPaused()) return false
-    this.useSelected()
+    this.confirmSelected()
     return true
   }
 
-  public handleCancelInput(): boolean {
-    if (!this.isActive || this.isPaused()) return false
-    this.close()
-    return true
+  // ── Keyboard / touch ─────────────────────────────────────────────────────
+
+  private bindInput(): void {
+    this.boundKeyDown = (e: KeyboardEvent) => this.handleKey(e)
+    this.boundKeyUp = (e: KeyboardEvent) => { if (e.code === 'KeyK') this.confirmConsumed = false }
+    window.addEventListener('keydown', this.boundKeyDown, true)
+    window.addEventListener('keyup', this.boundKeyUp, true)
+
+    this.boundDocTouchStart = (e: TouchEvent) => {
+      this.touchStartX = e.changedTouches[0].clientX
+      this.touchStartY = e.changedTouches[0].clientY
+    }
+    this.boundDocTouchEnd = (e: TouchEvent) => {
+      if (!this.isActive || this.isPaused()) return
+      if (this.touchStartY < window.innerHeight * 0.65) return
+      const dx = e.changedTouches[0].clientX - this.touchStartX
+      const dy = e.changedTouches[0].clientY - this.touchStartY
+      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) this.navigate(dx < 0 ? 1 : -1)
+      else if (Math.abs(dy) > 40 && Math.abs(dy) > Math.abs(dx)) this.switchTier(dy < 0 ? 1 : -1)
+    }
+    document.addEventListener('touchstart', this.boundDocTouchStart, { passive: true })
+    document.addEventListener('touchend', this.boundDocTouchEnd, { passive: true })
   }
 
-  // ── Navigation helpers ────────────────────────────────────────────────────
+  private unbindInput(): void {
+    if (this.boundKeyDown) window.removeEventListener('keydown', this.boundKeyDown, true)
+    if (this.boundKeyUp) window.removeEventListener('keyup', this.boundKeyUp, true)
+    if (this.boundDocTouchStart) document.removeEventListener('touchstart', this.boundDocTouchStart)
+    if (this.boundDocTouchEnd) document.removeEventListener('touchend', this.boundDocTouchEnd)
+    this.boundKeyDown = this.boundKeyUp = null
+    this.boundDocTouchStart = this.boundDocTouchEnd = null
+    this.confirmConsumed = false
+  }
+
+  private handleKey(e: KeyboardEvent): void {
+    if (!this.isActive || this.isPaused()) return
+    switch (e.code) {
+      case 'ArrowLeft': case 'KeyA': this.navigate(-1); break
+      case 'ArrowRight': case 'KeyD': this.navigate(1); break
+      case 'ArrowUp': case 'KeyW': this.switchTier(1); break
+      case 'ArrowDown': case 'KeyS': this.switchTier(-1); break
+      case 'KeyK':
+        if (!this.confirmConsumed) {
+          this.confirmConsumed = true
+          this.confirmSelected()
+        }
+        break
+      // J (toggle), I, Enter (pause), F2 … pass through to main.
+      default: return
+    }
+    // Window capture phase: the ring owns these keys, so battle / dialogue /
+    // player listeners on document never see them.
+    e.preventDefault()
+    e.stopImmediatePropagation()
+  }
+
+  // ── Navigation ───────────────────────────────────────────────────────────
 
   private navigate(dir: number): void {
-    const slots = this.itemSystem.getInventory()
-    if (slots.length === 0) {
+    const ring = this.rings[this.activeRing]
+    if (!ring || ring.slots.length <= 1) {
       this.soundSystem?.playUISfx('dud')
       return
     }
-    this.selectedIndex = (this.selectedIndex + dir + slots.length) % slots.length
-    this.computeTargetRingYaw()
-    this.updateSelection()
+    ring.selected = (ring.selected + dir + ring.slots.length) % ring.slots.length
+    this.computeTargetYaw(ring)
+    this.refreshHighlight()
     this.soundSystem?.playUISfx('itemHighlight')
   }
 
-  /**
-   * Compute targetRingYaw so the selected slot faces the player-forward direction.
-   * Slot i lives at local XZ angle a_i = (i/n)*2π - π/2.
-   * rot = a_sel - π/2 + frontYaw
-   */
-  private computeTargetRingYaw(): void {
-    const n = this.itemSystem.getInventory().length
+  private switchTier(dir: number): void {
+    if (this.rings.length <= 1) {
+      this.soundSystem?.playUISfx('dud')
+      return
+    }
+    // Rings are ordered bottom → top, so "up" means a higher index.
+    this.activeRing = Math.max(0, Math.min(this.rings.length - 1, this.activeRing + (dir > 0 ? 1 : -1)))
+    this.refreshHighlight()
+    this.soundSystem?.playUISfx('hover')
+  }
+
+  private computeTargetYaw(ring: Ring): void {
+    const n = ring.slots.length
     if (n === 0) return
-    const a_sel = (this.selectedIndex / n) * Math.PI * 2 - Math.PI / 2
-    this.targetRingYaw = a_sel - Math.PI / 2 + this.frontYaw
+    const a = (ring.selected / n) * Math.PI * 2 - Math.PI / 2
+    ring.targetYaw = a - Math.PI / 2 + this.frontYaw
   }
 
-  /** Extra item-effect handling (EP restore, status cures) owned by other systems. */
-  private itemEffectHook: ((effects: Array<{ stat: string; value: number }>) => void) | null = null
-  setItemEffectHook(fn: (effects: Array<{ stat: string; value: number }>) => void): void {
-    this.itemEffectHook = fn
+  // ── Confirm ──────────────────────────────────────────────────────────────
+
+  private confirmSelected(): void {
+    const ring = this.rings[this.activeRing]
+    const slot = ring?.slots[ring.selected]
+    if (!ring || !slot) return
+    if (slot.kind === 'close') {
+      this.close()
+      return
+    }
+    if (slot.kind === 'item' && slot.item) this.useItem(ring, slot.item)
+    else if (slot.kind === 'ability' && slot.ability) this.useAbility(slot.ability)
   }
 
-  private useSelected(): void {
-    const slots = this.itemSystem.getInventory()
-    if (slots.length === 0) return
-    const slot = slots[this.selectedIndex]
-    if (!slot) return
-
+  private useItem(ring: Ring, slot: InventorySlot): void {
     const useMode = this.mode === 'dialogue' ? 'navigation' : this.mode
     const effects = this.itemSystem.useItem(slot.item.id, useMode)
     if (effects === null) {
@@ -379,206 +406,232 @@ export class InventoryDisplay {
       return
     }
     this.soundSystem?.playUISfx('confirm')
-    console.log(`🎒 Used ${slot.item.icon} ${slot.item.name}`, effects)
     this.playerStats?.applyEffects(effects)
     this.itemEffectHook?.(effects)
-    this.flashStatus(`Used ${slot.item.name}!`)
 
-    // Refresh
-    const remaining = this.itemSystem.getInventory()
-    if (this.selectedIndex >= remaining.length) {
-      this.selectedIndex = Math.max(0, remaining.length - 1)
+    if (this.mode === 'battle') {
+      // Using an item spends the turn.
+      this.pendingResult = { type: 'item', itemId: slot.item.id }
+      this.close()
+      return
     }
-    this.rebuildSlots()
-    this.updateSelection()
+    this.flashStatus(`Used ${slot.item.name}!`)
+    this.populateRing(ring)
+    ring.selected = Math.min(ring.selected, ring.slots.length - 1)
+    this.computeTargetYaw(ring)
+    ring.currentYaw = ring.targetYaw
+    this.refreshHighlight()
   }
 
-  // ── 3-D circle group ──────────────────────────────────────────────────────
+  private useAbility(entry: QuickAbilityEntry): void {
+    if (entry.blockedReason) {
+      this.soundSystem?.playUISfx('dud')
+      this.flashStatus(entry.blockedReason)
+      return
+    }
+    if (this.mode === 'battle') {
+      this.soundSystem?.playUISfx('confirm')
+      this.pendingResult = { type: 'ability', abilityId: entry.id }
+      this.close()
+      return
+    }
+    if (!this.abilitySource) return
+    // Close first so the world unfreezes and the effect plays out in view.
+    this.close()
+    const res = this.abilitySource.castField(entry.id)
+    this.soundSystem?.playUISfx(res.ok ? 'confirm' : 'dud')
+  }
 
-  private buildCircleGroup(center: THREE.Vector3): void {
-    this.circleGroup = new THREE.Group()
+  // ── Rings ────────────────────────────────────────────────────────────────
 
-    // Flat horizontal ring centred on the player (all modes)
-    this.circleGroup.position.copy(center)
-    this.circleGroup.position.y += 0.05
-    this.scene.add(this.circleGroup)
-
-    // Thin circle outline (in circleGroup's local XZ plane)
-    const geom = new THREE.BufferGeometry()
+  private createRing(tier: QuickMenuTier): Ring {
+    const layout = TIER_LAYOUT[tier]
+    const group = new THREE.Group()
     const verts: number[] = []
     for (let i = 0; i <= CIRCLE_SEGMENTS; i++) {
       const a = (i / CIRCLE_SEGMENTS) * Math.PI * 2
-      verts.push(Math.cos(a) * CIRCLE_RADIUS, 0, Math.sin(a) * CIRCLE_RADIUS)
+      verts.push(Math.cos(a) * layout.radius, layout.y - 0.6, Math.sin(a) * layout.radius)
     }
+    const geom = new THREE.BufferGeometry()
     geom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
-
-    const mat = new THREE.LineBasicMaterial({
-      color: CIRCLE_COLOR,
-      transparent: true,
-      opacity: CIRCLE_OPACITY,
-    })
-    this.circleLine = new THREE.LineLoop(geom, mat)
-    this.circleGroup.add(this.circleLine)
+    const line = new THREE.LineLoop(geom, new THREE.LineBasicMaterial({ color: layout.color, transparent: true, opacity: 0.45 }))
+    group.add(line)
+    this.root!.add(group)
+    return {
+      tier, title: layout.title, color: layout.color, slots: [], selected: 0, group, line,
+      objects: [], labels: [], currentYaw: 0, targetYaw: 0, radius: layout.radius, y: layout.y,
+    }
   }
 
-  private removeCircleGroup(): void {
-    if (this.circleLine) {
-      this.circleLine.geometry.dispose()
-      ;(this.circleLine.material as THREE.Material).dispose()
-      this.circleLine = null
+  private buildSlots(tier: QuickMenuTier): RingSlot[] {
+    const close: RingSlot = { kind: 'close', key: 'close', title: '↩ Close', desc: 'Close the quick menu.' }
+    if (tier === 'items') {
+      const slots: RingSlot[] = this.itemSystem.getInventory().map(item => ({
+        kind: 'item', key: item.item.id, item,
+        title: `${item.item.icon} ${item.item.name}`,
+        desc: `${item.item.description}${item.item.stackable ? ` (x${item.quantity})` : ''}`,
+      }))
+      return [...slots, close]
     }
-    if (this.circleGroup) {
-      this.scene.remove(this.circleGroup)
-    }
-    this.circleGroup = null
+    const context = this.mode === 'battle' ? 'battle' : 'field'
+    const slots: RingSlot[] = (this.abilitySource?.list(context) ?? []).map(a => ({
+      kind: 'ability', key: a.id, ability: a, blockedReason: a.blockedReason,
+      title: `${a.icon} ${a.name}  ·  ${a.cost} EP`,
+      desc: a.blockedReason ? `${a.summary}  —  ${a.blockedReason}` : a.summary,
+    }))
+    return [...slots, close]
   }
 
-  // ── Slot meshes (3-D primitives) ──────────────────────────────────────────
-
-  private buildSlotMeshes(): void {
-    this.removeSlotMeshes()
-    if (!this.circleGroup) return
-    const slots = this.itemSystem.getInventory()
-    if (slots.length === 0) return
-
-    const yOff = SLOT_Y_OFFSET
-
-    for (let i = 0; i < slots.length; i++) {
-      const angle = (i / slots.length) * Math.PI * 2 - Math.PI / 2
-      const x = Math.cos(angle) * CIRCLE_RADIUS
-      const z = Math.sin(angle) * CIRCLE_RADIUS
-
-      const mesh = this.makeItemMesh(slots[i])
-      mesh.position.set(x, yOff, z)
-      this.slotMeshes.push(mesh)
-      this.circleGroup.add(mesh)
-
-      // Quantity label (canvas sprite) for stackable items
-      if (slots[i].item.stackable && slots[i].quantity > 1) {
-        const label = this.makeQtyLabel(slots[i].quantity)
-        label.position.set(x, yOff + 0.55, z)
-        this.slotLabels.push(label)
-        this.circleGroup.add(label)
+  private populateRing(ring: Ring): void {
+    this.clearRingObjects(ring)
+    ring.slots = this.buildSlots(ring.tier)
+    const n = ring.slots.length
+    ring.slots.forEach((slot, i) => {
+      const angle = (i / n) * Math.PI * 2 - Math.PI / 2
+      const x = Math.cos(angle) * ring.radius
+      const z = Math.sin(angle) * ring.radius
+      const obj = this.makeSlotObject(slot)
+      obj.position.set(x, ring.y, z)
+      ring.objects.push(obj)
+      ring.group.add(obj)
+      const badge = slot.item && slot.item.item.stackable && slot.item.quantity > 1 ? `x${slot.item.quantity}`
+        : slot.ability ? `${slot.ability.cost}` : null
+      if (badge) {
+        const label = this.makeTextSprite(badge, slot.ability ? '#9fd8ff' : '#ffd866', 22)
+        label.position.set(x, ring.y + 0.55, z)
+        ring.labels.push(label)
+        ring.group.add(label)
       }
-    }
-  }
-
-  private removeSlotMeshes(): void {
-    for (const m of this.slotMeshes) {
-      m.geometry.dispose()
-      ;(m.material as THREE.Material).dispose()
-      m.parent?.remove(m)
-    }
-    this.slotMeshes = []
-
-    for (const s of this.slotLabels) {
-      ;(s.material as THREE.SpriteMaterial).map?.dispose()
-      ;(s.material as THREE.SpriteMaterial).dispose()
-      s.parent?.remove(s)
-    }
-    this.slotLabels = []
-  }
-
-  private rebuildSlots(): void {
-    this.removeSlotMeshes()
-    this.buildSlotMeshes()
-    // Recompute and snap to target immediately for all modes (item count may have changed)
-    this.computeTargetRingYaw()
-    this.currentRingYaw = this.targetRingYaw
-    if (this.circleGroup) this.circleGroup.rotation.y = this.currentRingYaw
-  }
-
-  private makeItemMesh(slot: InventorySlot): THREE.Mesh {
-    const geom = createItemGeometry(slot.item.shape)
-    const mat = new THREE.MeshStandardMaterial({
-      color: slot.item.color,
-      roughness: 0.5,
-      metalness: 0.3,
-      flatShading: true,
     })
-    const mesh = new THREE.Mesh(geom, mat)
-    mesh.scale.setScalar(ITEM_MESH_SCALE)
-    return mesh
   }
 
-  private makeQtyLabel(qty: number): THREE.Sprite {
+  private makeSlotObject(slot: RingSlot): THREE.Object3D {
+    if (slot.kind === 'item' && slot.item) {
+      const mat = new THREE.MeshStandardMaterial({ color: slot.item.item.color, roughness: 0.5, metalness: 0.3, flatShading: true })
+      const mesh = new THREE.Mesh(createItemGeometry(slot.item.item.shape), mat)
+      mesh.scale.setScalar(ITEM_MESH_SCALE)
+      mesh.userData.baseScale = ITEM_MESH_SCALE
+      return mesh
+    }
+    const icon = slot.kind === 'close' ? '↩' : slot.ability!.icon
+    const sprite = this.makeIconSprite(icon, slot.ability ? slot.ability.color : 0xcccccc)
+    sprite.userData.baseScale = 0.55
+    sprite.scale.setScalar(0.55)
+    return sprite
+  }
+
+  private makeIconSprite(icon: string, ringColor: number): THREE.Sprite {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 128
+    const ctx = canvas.getContext('2d')!
+    ctx.beginPath()
+    ctx.arc(64, 64, 58, 0, Math.PI * 2)
+    ctx.fillStyle = 'rgba(10,16,28,0.75)'
+    ctx.fill()
+    ctx.lineWidth = 6
+    ctx.strokeStyle = `#${ringColor.toString(16).padStart(6, '0')}`
+    ctx.stroke()
+    ctx.font = '64px sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = '#fff'
+    ctx.fillText(icon, 64, 70)
+    const mat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false })
+    return new THREE.Sprite(mat)
+  }
+
+  private makeTextSprite(text: string, color: string, px: number): THREE.Sprite {
     const canvas = document.createElement('canvas')
     canvas.width = 64
     canvas.height = 32
     const ctx = canvas.getContext('2d')!
-    ctx.clearRect(0, 0, 64, 32)
-    ctx.font = 'bold 22px monospace'
+    ctx.font = `bold ${px}px monospace`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillStyle = '#ffd866'
-    ctx.fillText(`x${qty}`, 32, 16)
-
-    const tex = new THREE.CanvasTexture(canvas)
-    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true })
-    const sprite = new THREE.Sprite(mat)
+    ctx.fillStyle = color
+    ctx.fillText(text, 32, 16)
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false }))
     sprite.scale.set(0.5, 0.25, 1)
     return sprite
   }
 
-  // ── Selection highlight ───────────────────────────────────────────────────
-
-  private updateSelection(): void {
-    const slots = this.itemSystem.getInventory()
-
-    for (let i = 0; i < this.slotMeshes.length; i++) {
-      const m = this.slotMeshes[i]
-      const sel = i === this.selectedIndex
-      m.scale.setScalar(sel ? ITEM_MESH_SCALE * 1.6 : ITEM_MESH_SCALE)
-      const mat = m.material as THREE.MeshStandardMaterial
-      mat.emissive.set(sel ? 0xffd866 : 0x000000)
-      mat.emissiveIntensity = sel ? 0.4 : 0
+  private clearRingObjects(ring: Ring): void {
+    for (const obj of [...ring.objects, ...ring.labels]) {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose()
+        ;(obj.material as THREE.Material).dispose()
+      } else if (obj instanceof THREE.Sprite) {
+        obj.material.map?.dispose()
+        obj.material.dispose()
+      }
+      obj.parent?.remove(obj)
     }
+    ring.objects = []
+    ring.labels = []
+  }
 
-    // Update DOM info
-    if (slots.length > 0 && this.overlayName && this.overlayDesc) {
-      const slot = slots[this.selectedIndex]
-      this.overlayName.textContent = `${slot.item.icon} ${slot.item.name}`
-      const qty = slot.item.stackable ? ` (x${slot.quantity})` : ''
-      this.overlayDesc.textContent = `${slot.item.description}${qty}`
-    } else if (this.overlayName && this.overlayDesc) {
-      this.overlayName.textContent = 'No items'
-      this.overlayDesc.textContent = ''
+  private disposeRing(ring: Ring): void {
+    this.clearRingObjects(ring)
+    ring.line.geometry.dispose()
+    ;(ring.line.material as THREE.Material).dispose()
+    ring.group.parent?.remove(ring.group)
+  }
+
+  // ── Highlight + info ─────────────────────────────────────────────────────
+
+  private refreshHighlight(): void {
+    this.rings.forEach((ring, ri) => {
+      const activeTier = ri === this.activeRing
+      ;(ring.line.material as THREE.LineBasicMaterial).opacity = activeTier ? 0.7 : 0.15
+      ring.objects.forEach((obj, i) => {
+        const sel = activeTier && i === ring.selected
+        const base = (obj.userData.baseScale as number) ?? ITEM_MESH_SCALE
+        obj.scale.setScalar(base * (sel ? 1.6 : activeTier ? 1 : 0.75))
+        if (obj instanceof THREE.Mesh) {
+          const mat = obj.material as THREE.MeshStandardMaterial
+          mat.emissive.set(sel ? ring.color : 0x000000)
+          mat.emissiveIntensity = sel ? 0.4 : 0
+          mat.transparent = !activeTier
+          mat.opacity = activeTier ? 1 : 0.35
+        } else if (obj instanceof THREE.Sprite) {
+          const blocked = ring.slots[i]?.blockedReason
+          obj.material.opacity = (activeTier ? 1 : 0.3) * (blocked ? 0.5 : 1)
+        }
+      })
+      for (const l of ring.labels) l.material.opacity = activeTier ? 1 : 0.3
+    })
+    this.updateInfo()
+  }
+
+  private updateInfo(): void {
+    const ring = this.rings[this.activeRing]
+    if (!ring || !this.overlayName || !this.overlayDesc) return
+    const slot = ring.slots[ring.selected]
+    if (this.overlayTitle) {
+      const tabs = [...this.rings].reverse()
+        .map(r => (r === ring ? `▸ ${r.title.toUpperCase()} ◂` : r.title.toUpperCase()))
+        .join('   ')
+      const ep = ring.tier === 'abilities' && this.abilitySource ? `   ·   ${this.abilitySource.getEPLabel()}` : ''
+      this.overlayTitle.textContent = `${tabs}${ep}`
     }
-
-    this.updateHint()
-  }
-
-  private updateHint(): void {
-    if (!this.overlayHint) return
-    const slots = this.itemSystem.getInventory()
-    if (slots.length === 0) {
-      this.overlayHint.textContent = this.getCloseHint()
-      return
+    if (this.statusTimer === null) {
+      this.overlayName.textContent = slot?.title ?? ''
+      this.overlayDesc.textContent = slot?.desc ?? ''
+      this.overlayDesc.style.color = slot?.blockedReason ? '#c98f8f' : '#b9d0d8'
     }
-    this.overlayHint.textContent = `${this.getNavHint()}  •  ${this.getConfirmHint()}  •  ${this.getCloseHint()}`
+    if (this.overlayHint) {
+      const nav = this.inputMode === 'gamepad' ? '← → Select · ↑ ↓ Ring'
+        : this.inputMode === 'touch' ? 'Swipe ◀▶ select · ▲▼ ring' : 'A/D Select · W/S Ring'
+      const confirm = this.inputMode === 'gamepad' ? 'A Confirm' : this.inputMode === 'touch' ? 'Tap Use' : 'K Confirm'
+      const toggle = this.inputMode === 'gamepad' ? 'X Close' : this.inputMode === 'touch' ? '↩ Close' : 'J Close'
+      this.overlayHint.textContent = `${nav}  •  ${confirm}  •  ${toggle}`
+    }
   }
 
-  private getNavHint(): string {
-    if (this.inputMode === 'gamepad') return '← → Navigate'
-    if (this.inputMode === 'touch') return 'Swipe to navigate'
-    return 'A/D Navigate'
-  }
-  private getConfirmHint(): string {
-    if (this.inputMode === 'gamepad') return 'A Use'
-    if (this.inputMode === 'touch') return 'Tap to use'
-    return 'J Use'
-  }
-  private getCloseHint(): string {
-    if (this.inputMode === 'gamepad') return 'B Close'
-    if (this.inputMode === 'touch') return '✕ Close'
-    return 'I / Esc Close'
-  }
-
-  // ── DOM overlay ───────────────────────────────────────────────────────────
+  // ── DOM overlay (mobile-first) ───────────────────────────────────────────
 
   private buildOverlay(): void {
     this.removeOverlay()
-
     const root = document.createElement('div')
     root.id = 'inventory-overlay'
     root.style.cssText =
@@ -586,104 +639,74 @@ export class InventoryDisplay {
       'font-family:"Courier New",monospace;color:#eee;user-select:none;' +
       'opacity:0;transition:opacity 0.25s ease;'
 
-    // Title
-    const title = document.createElement('div')
-    title.style.cssText =
-      'position:absolute;top:20px;left:0;right:0;text-align:center;' +
-      'color:#ffd866;font-size:16px;font-weight:bold;text-transform:uppercase;letter-spacing:3px;'
-    title.textContent = 'Inventory'
-    root.appendChild(title)
+    this.overlayTitle = document.createElement('div')
+    this.overlayTitle.style.cssText =
+      'position:absolute;top:max(20px,env(safe-area-inset-top));left:0;right:0;text-align:center;' +
+      'color:#ffd866;font-size:clamp(11px,3.2vw,15px);font-weight:bold;letter-spacing:2px;padding:0 64px;'
+    root.appendChild(this.overlayTitle)
 
-    // Bottom info panel — pointer-events:none so touch events fall through to the
-    // canvas underneath, keeping camera-look available on mobile while the
-    // inventory is open.  Only the nav buttons below override this back to auto.
+    // Bottom panel stays pass-through so touch camera-look keeps working; only buttons take input.
     const panel = document.createElement('div')
     panel.style.cssText =
       'position:absolute;bottom:0;left:50%;transform:translateX(-50%);' +
-      'width:min(400px,calc(100vw - 24px));pointer-events:none;' +
+      'width:min(420px,calc(100vw - 24px));pointer-events:none;box-sizing:border-box;' +
       'background:linear-gradient(to top,rgba(0,0,0,0.88),rgba(0,0,0,0.55) 80%,transparent);' +
-      'border-radius:14px 14px 0 0;padding:24px 28px env(safe-area-inset-bottom,12px);' +
-      'text-align:center;'
+      'border-radius:14px 14px 0 0;padding:20px 16px max(12px,env(safe-area-inset-bottom));text-align:center;'
 
     this.overlayName = document.createElement('div')
-    this.overlayName.style.cssText = 'font-size:18px;color:#ffd866;font-weight:bold;margin-bottom:6px;'
-    panel.appendChild(this.overlayName)
-
+    this.overlayName.style.cssText = 'font-size:clamp(14px,4.4vw,18px);color:#ffd866;font-weight:bold;margin-bottom:6px;'
     this.overlayDesc = document.createElement('div')
-    this.overlayDesc.style.cssText = 'font-size:14px;color:#b9d0d8;margin-bottom:14px;'
-    panel.appendChild(this.overlayDesc)
-
+    this.overlayDesc.style.cssText = 'font-size:clamp(12px,3.6vw,14px);color:#b9d0d8;margin-bottom:10px;min-height:2.4em;'
     this.overlayHint = document.createElement('div')
-    this.overlayHint.style.cssText = 'font-size:12px;color:#888;letter-spacing:1px;'
-    panel.appendChild(this.overlayHint)
+    this.overlayHint.style.cssText = 'font-size:11px;color:#888;letter-spacing:1px;'
+    panel.append(this.overlayName, this.overlayDesc, this.overlayHint)
 
-    // ── Mobile nav buttons (← →) ───────────────────────────────────────────
-    // pointer-events:auto restores interactivity for buttons only; the panel
-    // background above remains passthrough so camera look reaches the canvas.
-    const navRow = document.createElement('div')
-    navRow.style.cssText =
-      'display:flex;justify-content:space-between;align-items:center;margin-top:10px;' +
-      'pointer-events:auto;'
-
-    const mkNavBtn = (label: string, dir: number): HTMLButtonElement => {
+    const row = document.createElement('div')
+    row.style.cssText = 'display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:10px;pointer-events:auto;'
+    const mkBtn = (label: string, onPress: () => void, primary = false): HTMLButtonElement => {
       const btn = document.createElement('button')
       btn.textContent = label
       btn.style.cssText =
-        'background:none;border:none;color:#ffd866;font-size:22px;cursor:pointer;' +
-        'font-family:"Courier New",monospace;padding:6px 20px;' +
-        'touch-action:manipulation;-webkit-tap-highlight-color:transparent;'
-      btn.addEventListener('pointerdown', (ev) => {
+        `background:${primary ? 'rgba(255,216,102,0.15)' : 'rgba(255,255,255,0.05)'};` +
+        `border:1px solid ${primary ? 'rgba(255,216,102,0.45)' : 'rgba(255,255,255,0.15)'};` +
+        'border-radius:8px;color:#ffd866;font-size:16px;font-weight:bold;cursor:pointer;min-height:44px;' +
+        'font-family:"Courier New",monospace;touch-action:manipulation;-webkit-tap-highlight-color:transparent;'
+      btn.addEventListener('pointerdown', ev => {
         ev.stopPropagation()
-        this.navigate(dir)
+        ev.preventDefault()
+        onPress()
       })
       return btn
     }
-
-    const useBtn = document.createElement('button')
-    useBtn.textContent = 'Use'
-    useBtn.style.cssText =
-      'background:rgba(255,216,102,0.15);border:1px solid rgba(255,216,102,0.4);' +
-      'border-radius:6px;color:#ffd866;font-size:14px;font-weight:bold;cursor:pointer;' +
-      'font-family:"Courier New",monospace;padding:6px 24px;' +
-      'touch-action:manipulation;-webkit-tap-highlight-color:transparent;'
-    useBtn.addEventListener('pointerdown', (ev) => {
-      ev.stopPropagation()
-      this.useSelected()
-    })
-
-    navRow.appendChild(mkNavBtn('◀', -1))
-    navRow.appendChild(useBtn)
-    navRow.appendChild(mkNavBtn('▶', +1))
-    panel.appendChild(navRow)
-
+    row.append(
+      mkBtn('◀', () => this.navigate(-1)),
+      mkBtn('▼', () => this.switchTier(-1)),
+      mkBtn('Use', () => this.confirmSelected(), true),
+      mkBtn('▲', () => this.switchTier(1)),
+      mkBtn('▶', () => this.navigate(1)),
+    )
+    panel.appendChild(row)
     root.appendChild(panel)
     document.body.appendChild(root)
     this.overlayRoot = root
-
-    requestAnimationFrame(() => {
-      if (this.overlayRoot) this.overlayRoot.style.opacity = '1'
-    })
+    requestAnimationFrame(() => { if (this.overlayRoot) this.overlayRoot.style.opacity = '1' })
   }
 
   private removeOverlay(): void {
-    if (this.overlayRoot) {
-      this.overlayRoot.remove()
-      this.overlayRoot = null
-      this.overlayName = null
-      this.overlayDesc = null
-      this.overlayHint = null
-    }
+    if (this.statusTimer !== null) window.clearTimeout(this.statusTimer)
+    this.statusTimer = null
+    this.overlayRoot?.remove()
+    this.overlayRoot = this.overlayTitle = this.overlayName = this.overlayDesc = this.overlayHint = null
   }
 
   private flashStatus(msg: string): void {
     if (!this.overlayDesc) return
+    if (this.statusTimer !== null) window.clearTimeout(this.statusTimer)
     this.overlayDesc.textContent = msg
     this.overlayDesc.style.color = '#ffd866'
-    setTimeout(() => {
-      if (this.overlayDesc) {
-        this.overlayDesc.style.color = '#b9d0d8'
-        this.updateSelection()
-      }
-    }, 900)
+    this.statusTimer = window.setTimeout(() => {
+      this.statusTimer = null
+      this.updateInfo()
+    }, 1100)
   }
 }

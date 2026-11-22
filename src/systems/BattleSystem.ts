@@ -11,16 +11,22 @@ import { logger, LogModule } from './Logger'
 import { traceInputCommand, type InputTraceSource } from './InputTrace'
 import type { SoundSystem } from './SoundSystem'
 import type { ItemSystem } from './ItemSystem'
-import type { InventoryDisplay } from './InventoryDisplay'
+import type { InventoryDisplay, QuickMenuResult } from './InventoryDisplay'
 import type { PlayerStatsSystem } from './PlayerStatsSystem'
 import { type BattleActionId, type BattleActionDef, BATTLE_ACTION_DEFS, getBattleActionOrder } from './BattleActionConfig'
 import type { AbilitySystem, BattleAbilityContext, BattleTarget } from './abilities/AbilitySystem'
-import type { AbilityMenu } from './abilities/AbilityMenu'
 import { CombatantStatus, elementForId } from './abilities/StatusEffects'
 
 type ActiveInputMode = 'touch' | 'gamepad' | 'keyboard' | 'mouse'
 
 type BattlePhase = 'player-turn' | 'resolving' | 'ended'
+
+/**
+ * Command input is two-step: pick an action (left/right + confirm), then — for
+ * targeted actions against a group — pick the enemy (left/right + confirm).
+ * The target row ends with a "Back" slot instead of a cancel button.
+ */
+type PendingTargetCommand = { kind: 'attack' } | { kind: 'talk' } | { kind: 'ability'; id: string }
 
 export class BattleSystem {
   private npcSystem: NPCSystem
@@ -129,7 +135,10 @@ export class BattleSystem {
 
   // ── Abilities (see docs/ABILITY_SYSTEM.md) ──
   private abilitySystem: AbilitySystem | null = null
-  private abilityMenu: AbilityMenu | null = null
+  private selectStep: 'action' | 'target' = 'action'
+  private pendingTarget: PendingTargetCommand | null = null
+  /** Index into clusterNpcIds; === clusterNpcIds.length means the Back slot. */
+  private targetCursor = 0
   /** Per-enemy statuses/stages for the current battle. */
   private enemyStatus: Map<string, CombatantStatus> = new Map()
   /** Field abilities (Cloak/Sand/Avoid) scale or disable hostile auto-engagement. */
@@ -201,9 +210,8 @@ export class BattleSystem {
     this.animSync = sync
   }
 
-  setAbilitySystem(abilities: AbilitySystem, menu: AbilityMenu): void {
+  setAbilitySystem(abilities: AbilitySystem): void {
     this.abilitySystem = abilities
-    this.abilityMenu = menu
   }
 
   /** Cloak / Sand conceal the player; Avoid scales the hostile engage range. */
@@ -388,16 +396,19 @@ export class BattleSystem {
       return false
     }
     if (this.inventoryDisplay?.isInventoryActive()) {
-      // Item browser owns confirm while open — don't fall through to the battle menu's highlighted action.
+      // Quick menu owns confirm while open — don't fall through to the battle menu's highlighted action.
       const consumed = this.inventoryDisplay.handleConfirmInput()
-      traceInputCommand({ source, target: 'battle', command: 'confirm', result: consumed ? 'consumed' : 'ignored', details: { reason: 'inventory-active' } })
+      traceInputCommand({ source, target: 'battle', command: 'confirm', result: consumed ? 'consumed' : 'ignored', details: { reason: 'quick-menu-active' } })
       return consumed
     }
+    if (this.victoryActive) return true
     if (this.phase === 'ended') {
       traceInputCommand({ source, target: 'battle', command: 'confirm', result: 'executed', details: { phase: this.phase } })
       this.leaveBattle(true)
       return true
     }
+
+    if (this.selectStep === 'target') return this.confirmTarget(source)
 
     const action = this.menuActions[this.highlightedActionIndex]
     if (!action) return true
@@ -409,8 +420,89 @@ export class BattleSystem {
     return this.handleConfirmActionButton(source)
   }
 
-  public handleCancelInput(source: InputTraceSource = 'system'): boolean {
-    return this.handleEscapeInput(source)
+  /**
+   * Left/right in battle: moves the action highlight, or — while choosing a
+   * target — cycles the enemies plus the trailing Back slot.
+   */
+  public handleHorizontalInput(dir: number, source: InputTraceSource = 'system'): boolean {
+    if (!this.isActive || this.phase === 'ended') return false
+    if (this.selectStep === 'target') return this.cycleTarget(dir, source)
+    return this.handleNavigateInput(dir, source)
+  }
+
+  public isSelectingTarget(): boolean {
+    return this.isActive && this.selectStep === 'target'
+  }
+
+  // ── Target selection ─────────────────────────────────────────────────────
+
+  private needsTargetChoice(cmd: PendingTargetCommand): boolean {
+    if (this.clusterNpcIds.length <= 1) return false
+    if (cmd.kind !== 'ability') return true
+    return this.abilitySystem?.getDefinition(cmd.id)?.battle?.target === 'enemy'
+  }
+
+  /** Run `cmd` now, or first ask which enemy of the group it should hit. */
+  private beginTargetedCommand(cmd: PendingTargetCommand): void {
+    if (!this.needsTargetChoice(cmd)) {
+      this.runTargetedCommand(cmd)
+      return
+    }
+    this.selectStep = 'target'
+    this.pendingTarget = cmd
+    this.targetCursor = Math.max(0, Math.min(this.selectedClusterIndex, this.clusterNpcIds.length - 1))
+    this.cameraManager?.battleCutTo('attackerFocus')
+    this.statusText = `${this.describePendingTarget(cmd)} — choose a target.`
+    this.renderBattleOverlay()
+  }
+
+  private describePendingTarget(cmd: PendingTargetCommand): string {
+    if (cmd.kind === 'attack') return 'Attack'
+    if (cmd.kind === 'talk') return 'Talk'
+    const def = this.abilitySystem?.getDefinition(cmd.id)
+    return def ? `${def.icon} ${def.name}` : 'Ability'
+  }
+
+  private cycleTarget(dir: number, source: InputTraceSource): boolean {
+    const slots = this.clusterNpcIds.length + 1
+    this.targetCursor = (this.targetCursor + dir + slots) % slots
+    if (this.targetCursor < this.clusterNpcIds.length) {
+      this.selectedClusterIndex = this.targetCursor
+      this.updateBattleTarget()
+    }
+    this.soundSystem?.playUISfx('hover')
+    this.renderBattleOverlay()
+    traceInputCommand({ source, target: 'battle', command: dir > 0 ? 'target-right' : 'target-left', result: 'consumed', details: { cursor: this.targetCursor } })
+    return true
+  }
+
+  private confirmTarget(source: InputTraceSource): boolean {
+    const cmd = this.pendingTarget
+    if (!cmd || this.targetCursor >= this.clusterNpcIds.length) {
+      traceInputCommand({ source, target: 'battle', command: 'target-back', result: 'executed' })
+      this.exitTargetSelect()
+      this.statusText = 'Choose an action.'
+      this.renderBattleOverlay()
+      return true
+    }
+    if (this.isCommandInputBlocked()) return true
+    this.selectedClusterIndex = this.targetCursor
+    this.updateBattleTarget()
+    this.exitTargetSelect()
+    traceInputCommand({ source, target: 'battle', command: 'target-confirm', result: 'executed', details: { npcId: this.activeNpcId } })
+    this.runTargetedCommand(cmd)
+    return true
+  }
+
+  private exitTargetSelect(): void {
+    this.selectStep = 'action'
+    this.pendingTarget = null
+  }
+
+  private runTargetedCommand(cmd: PendingTargetCommand): void {
+    if (cmd.kind === 'attack') this.performAttackTurn()
+    else if (cmd.kind === 'talk') this.performTalkAction()
+    else if (!this.castBattleAbility(cmd.id)) this.renderBattleOverlay()
   }
 
   public handleNavigateInput(dir: number, source: InputTraceSource = 'system'): boolean {
@@ -502,7 +594,7 @@ export class BattleSystem {
 
     switch (actionId) {
       case 'attack':
-        this.performAttackTurn()
+        this.beginTargetedCommand({ kind: 'attack' })
         return true
       case 'ability':
         this.performAbilityAction()
@@ -517,7 +609,7 @@ export class BattleSystem {
         this.performItemAction()
         return true
       case 'talk':
-        this.performTalkAction()
+        this.beginTargetedCommand({ kind: 'talk' })
         return true
     }
 
@@ -548,6 +640,7 @@ export class BattleSystem {
     // ── Form cluster: nearby same-class NPCs join, others flee ──
     this.clusterNpcIds = this.aiSystem.formCluster(npcId, 'battle')
     this.selectedClusterIndex = 0
+    this.exitTargetSelect()
     this.clusterPositions.clear()
     this.clusterOriginalPositions.clear()
     this.clusterHPs.clear()
@@ -826,22 +919,58 @@ export class BattleSystem {
   }
 
   private performAbilityAction(): void {
-    if (!this.abilitySystem || !this.abilityMenu) {
+    if (!this.abilitySystem || !this.inventoryDisplay) {
       this.statusText = 'Abilities are not available yet.'
       this.renderBattleOverlay()
       return
     }
-    this.statusText = 'Choose an ability…'
+    this.openBattleQuickMenu('abilities')
+  }
+
+  /**
+   * Quick-menu toggle (J / gamepad X) during battle: closes the ring if open,
+   * otherwise opens it on the player's turn while choosing an action.
+   */
+  public toggleQuickMenu(source: InputTraceSource = 'system'): boolean {
+    if (!this.isActive || !this.inventoryDisplay) return false
+    if (this.inventoryDisplay.isInventoryActive()) {
+      this.inventoryDisplay.close()
+      traceInputCommand({ source, target: 'battle', command: 'quick-menu-close', result: 'executed' })
+      return true
+    }
+    if (this.phase !== 'player-turn' || this.selectStep !== 'action' || this.isCommandInputBlocked()) return false
+    traceInputCommand({ source, target: 'battle', command: 'quick-menu-open', result: 'executed' })
+    this.openBattleQuickMenu('items')
+    return true
+  }
+
+  /** ITM / ABL both open the quick-menu rings (Items + Abilities tiers). */
+  private openBattleQuickMenu(startTier: 'items' | 'abilities'): void {
+    if (!this.inventoryDisplay || this.inventoryDisplay.isInventoryActive()) return
+    this.statusText = startTier === 'abilities' ? 'Choose an ability…' : 'Choose an item…'
     this.renderBattleOverlay()
-    this.abilityMenu.openAbilities(
-      'battle',
-      id => this.castBattleAbility(id),
-      () => {
-        if (!this.isActive || this.phase !== 'player-turn') return
-        this.statusText = 'Choose an action.'
-        this.renderBattleOverlay()
-      },
-    )
+    this.inventoryDisplay.open('battle', undefined, {
+      startTier,
+      onResult: result => this.handleQuickMenuResult(result),
+    })
+  }
+
+  private handleQuickMenuResult(result: QuickMenuResult): void {
+    if (!this.isActive || this.phase !== 'player-turn') return
+    if (result.type === 'ability') {
+      this.beginTargetedCommand({ kind: 'ability', id: result.abilityId })
+      return
+    }
+    if (result.type === 'item') {
+      this.animatePlayerHPTo(this.playerHP)
+      const npc = this.npcSystem.getNPC(this.activeNpcId ?? '')
+      this.statusText = 'Item used.'
+      this.renderBattleOverlay()
+      if (npc) setTimeout(() => this.resolveEnemyTurn(`${npc.id} retaliates!`), 400)
+      return
+    }
+    this.statusText = 'Choose an action.'
+    this.renderBattleOverlay()
   }
 
   /** Public so debug tools / scripts can cast directly. */
@@ -959,21 +1088,8 @@ export class BattleSystem {
       return
     }
 
-    // Open the full inventory display in battle mode
     if (this.inventoryDisplay) {
-      this.statusText = 'Browsing items…'
-      this.renderBattleOverlay()
-      this.inventoryDisplay.open('battle', () => {
-        // Callback: inventory closed — check if an item was consumed
-        // and give the enemy a turn
-        this.statusText = 'Choose an action.'
-        this.renderBattleOverlay()
-        // If an item was used, enemy retaliates
-        const npc = this.npcSystem.getNPC(this.activeNpcId ?? '')
-        if (npc) {
-          setTimeout(() => this.resolveEnemyTurn(`${npc.id} retaliates!`), 400)
-        }
-      })
+      this.openBattleQuickMenu('items')
       return
     }
 
@@ -1132,7 +1248,8 @@ export class BattleSystem {
     this.phase = 'player-turn'
     this.highlightedActionIndex = 0
     this.guardActive = false
-    if (this.abilityMenu?.isOpen()) this.abilityMenu.close()
+    if (this.inventoryDisplay?.isInventoryActive()) this.inventoryDisplay.close()
+    this.exitTargetSelect()
     this.abilitySystem?.onBattleEnd()
     this.enemyStatus.clear()
 
@@ -1146,6 +1263,7 @@ export class BattleSystem {
     this.aiSystem.releaseCluster(this.clusterNpcIds)
     this.clusterNpcIds = []
     this.selectedClusterIndex = 0
+    this.exitTargetSelect()
     this.clusterPositions.clear()
     this.clusterOriginalPositions.clear()
     this.clusterHPs.clear()
@@ -1425,11 +1543,16 @@ export class BattleSystem {
     )
   }
 
+  /**
+   * Battle keyboard: A/D (←/→) move the action highlight or the target cursor,
+   * W/S are aliases. Confirm (K) arrives through PlayerController's universal
+   * confirm → handleConfirmActionButton(). There are no direct action keys.
+   */
   private handleKey(e: KeyboardEvent): void {
     if (!this.isActive) return
 
     if (this.gameOverActive) {
-      if (e.code === 'KeyJ' || e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space') {
+      if (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space') {
         e.preventDefault()
         this.restartGame()
       }
@@ -1438,52 +1561,10 @@ export class BattleSystem {
 
     if (this.victoryActive) return
 
-    // When the inventory display or ability menu is open during battle, let it handle all input
+    // The quick menu owns input while open during battle.
     if (this.inventoryDisplay?.isInventoryActive()) return
-    if (this.abilityMenu?.isOpen()) return
 
-    if (this.phase === 'ended') {
-      if (e.code === 'Escape' || e.code === 'KeyJ' || e.code === 'KeyL') {
-        e.preventDefault()
-        traceInputCommand({ source: 'keyboard', target: 'battle', command: 'continue', result: 'executed', details: { phase: this.phase } })
-        this.leaveBattle(true)
-      }
-      // Enter/Return falls through to the global keydown handler (triggers pause)
-      return
-    }
-
-    if (e.code === 'Escape' || e.code === 'KeyL') {
-      e.preventDefault()
-      this.handleMenuAction('escape', 'keyboard')
-      return
-    }
-
-    if (this.phase !== 'player-turn') return
-
-    if (e.code === 'ArrowUp' || e.code === 'KeyW') {
-      e.preventDefault()
-      this.handleNavigateInput(-1, 'keyboard')
-      return
-    }
-
-    if (e.code === 'ArrowDown' || e.code === 'KeyS') {
-      e.preventDefault()
-      this.handleNavigateInput(1, 'keyboard')
-      return
-    }
-
-    // Left/right: cycle cluster NPC selection
-    if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
-      e.preventDefault()
-      this.handleClusterNavigate(-1, 'keyboard')
-      return
-    }
-
-    if (e.code === 'ArrowRight' || e.code === 'KeyD') {
-      e.preventDefault()
-      this.handleClusterNavigate(1, 'keyboard')
-      return
-    }
+    if (this.phase === 'ended') return
 
     if (e.code === 'Enter' || e.code === 'NumpadEnter') {
       e.preventDefault()
@@ -1491,41 +1572,22 @@ export class BattleSystem {
       return
     }
 
-    if (e.code === 'KeyJ') {
-      e.preventDefault()
-      this.handleDirectActionInput('attack', 'keyboard')
-      return
-    }
+    if (this.phase !== 'player-turn') return
 
-    if (e.code === 'KeyQ') {
+    const dir =
+      e.code === 'ArrowLeft' || e.code === 'KeyA' || e.code === 'ArrowUp' || e.code === 'KeyW' ? -1 :
+      e.code === 'ArrowRight' || e.code === 'KeyD' || e.code === 'ArrowDown' || e.code === 'KeyS' ? 1 : 0
+    if (dir !== 0) {
       e.preventDefault()
-      this.handleDirectActionInput('ability', 'keyboard')
-      return
-    }
-
-    if (e.code === 'KeyK') {
-      e.preventDefault()
-      this.handleDirectActionInput('guard', 'keyboard')
-      return
-    }
-
-    if (e.code === 'KeyI') {
-      e.preventDefault()
-      this.handleDirectActionInput('item', 'keyboard')
-      return
-    }
-
-    if (e.code === 'KeyT') {
-      e.preventDefault()
-      this.handleDirectActionInput('talk', 'keyboard')
-      return
+      this.handleHorizontalInput(dir, 'keyboard')
     }
   }
 
   private cycleChoice(dir: number): void {
     this.highlightedActionIndex =
       (this.highlightedActionIndex + dir + this.menuActions.length) % this.menuActions.length
-    this.updateChoiceHighlight()
+    this.soundSystem?.playUISfx('hover')
+    this.renderBattleOverlay()
   }
 
   private setPlayerHPDisplay(value: number): void {
@@ -1578,9 +1640,9 @@ export class BattleSystem {
     const npc = this.activeNpcId ? this.npcSystem.getNPC(this.activeNpcId) : null
     if (this.overlayTitle) {
       if (this.clusterNpcIds.length > 1) {
-        const navHint = this.inputMode === 'touch' ? '' : this.inputMode === 'gamepad' ? ' (◀ D-Pad ▶)' : ' (◀ A/D ▶)'
+        const choosing = this.selectStep === 'target'
         this.overlayTitle.textContent = npc
-          ? `Battle: ◀ ${npc.id} ▶  [${this.selectedClusterIndex + 1}/${this.clusterNpcIds.length}]${navHint}`
+          ? `Battle: ${choosing ? '◀ ' : ''}${npc.id}${choosing ? ' ▶' : ''}  [${this.selectedClusterIndex + 1}/${this.clusterNpcIds.length}]`
           : 'Battle'
       } else {
         this.overlayTitle.textContent = npc ? `Battle: ${npc.id}` : 'Battle'
@@ -1595,35 +1657,8 @@ export class BattleSystem {
       this.overlayStatus.textContent = this.statusText
     }
 
-    // Mobile cluster NPC navigation buttons — placed in top box
-    if (this.clusterNpcIds.length > 1 && this.inputMode === 'touch' && this.overlayTopBox) {
-      let clusterNav = document.getElementById('battle-cluster-nav') as HTMLDivElement | null
-      if (!clusterNav) {
-        clusterNav = document.createElement('div')
-        clusterNav.id = 'battle-cluster-nav'
-        clusterNav.style.cssText = 'display:flex;align-items:center;justify-content:center;gap:12px;margin-top:10px;pointer-events:auto;'
-        this.overlayTopBox.appendChild(clusterNav)
-      }
-      clusterNav.innerHTML = ''
-      const npcName = this.activeNpcId ?? '?'
-      const makeTouchBtn = (label: string, handler: () => void) => {
-        const btn = document.createElement('button')
-        btn.type = 'button'
-        btn.textContent = label
-        btn.style.cssText = 'color:#ffd866;background:rgba(0,0,0,0.4);border:1px solid #ffd866;border-radius:6px;padding:10px 18px;font-size:20px;min-width:48px;min-height:44px;pointer-events:auto;touch-action:manipulation;cursor:pointer;'
-        btn.addEventListener('touchend', (ev) => { ev.preventDefault(); ev.stopPropagation(); handler() }, { passive: false })
-        return btn
-      }
-      clusterNav.appendChild(makeTouchBtn('◀', () => this.handleClusterNavigate(-1, 'touch')))
-      const label = document.createElement('span')
-      label.textContent = `${npcName}  [${this.selectedClusterIndex + 1}/${this.clusterNpcIds.length}]`
-      label.style.cssText = 'color:#ffd866;font-size:16px;letter-spacing:1px;'
-      clusterNav.appendChild(label)
-      clusterNav.appendChild(makeTouchBtn('▶', () => this.handleClusterNavigate(1, 'touch')))
-    } else {
-      const clusterNav = document.getElementById('battle-cluster-nav')
-      if (clusterNav) clusterNav.remove()
-    }
+    // Touch targets are picked from the target row (chips) — drop any legacy nav strip.
+    document.getElementById('battle-cluster-nav')?.remove()
 
     if (!this.overlayChoices) return
     this.overlayChoices.innerHTML = ''
@@ -1644,6 +1679,11 @@ export class BattleSystem {
         })
       }
       this.overlayChoices.appendChild(hint)
+      return
+    }
+
+    if (this.selectStep === 'target') {
+      this.renderTargetRow()
       return
     }
 
@@ -1710,8 +1750,49 @@ export class BattleSystem {
     })
   }
 
-  private updateChoiceHighlight(): void {
+  /** Target step: one chip per enemy in the group, then a Back chip (the opt-out). */
+  private renderTargetRow(): void {
     if (!this.overlayChoices) return
+    const row = document.createElement('div')
+    row.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;max-width:min(560px,calc(100vw - 24px));'
+    const slots = [...this.clusterNpcIds, null]
+    slots.forEach((npcId, index) => {
+      const chip = document.createElement('button')
+      chip.type = 'button'
+      const highlighted = index === this.targetCursor
+      const color = npcId ? (highlighted ? '#ff9d9d' : '#ff6b6b') : (highlighted ? '#ffffff' : '#bbbbbb')
+      const hp = npcId ? this.clusterHPs.get(npcId) ?? 0 : 0
+      chip.textContent = npcId
+        ? `${highlighted ? '▶ ' : ''}${npcId}${this.enemyStatsRevealed ? ` ${hp}/${this.maxEnemyHP}` : ''}`
+        : `${highlighted ? '▶ ' : ''}↩ Back`
+      chip.style.cssText =
+        `min-height:44px;padding:6px 12px;border-radius:8px;font-family:inherit;font-size:13px;font-weight:bold;` +
+        `color:${color};border:1px solid ${color};background:${highlighted ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.45)'};` +
+        `box-shadow:${highlighted ? `0 0 12px ${color}` : 'none'};pointer-events:auto;touch-action:manipulation;cursor:pointer;`
+      const pick = (ev: Event) => {
+        ev.preventDefault()
+        ev.stopPropagation()
+        this.targetCursor = index
+        if (npcId) {
+          this.selectedClusterIndex = index
+          this.updateBattleTarget()
+        }
+        this.confirmTarget(this.inputMode === 'touch' ? 'touch' : 'mouse')
+      }
+      chip.addEventListener('touchend', pick, { passive: false })
+      chip.addEventListener('click', ev => { if (this.inputMode !== 'touch') pick(ev) })
+      row.appendChild(chip)
+    })
+    this.overlayChoices.appendChild(row)
+    const hint = document.createElement('div')
+    hint.style.cssText = 'color:#ffd9c7;font-size:11px;opacity:0.75;letter-spacing:1px;margin-top:4px;'
+    hint.textContent = this.inputMode === 'touch' ? 'Tap a target'
+      : this.inputMode === 'gamepad' ? '◀ ▶ Target  •  A Confirm' : 'A/D Target  •  K Confirm'
+    this.overlayChoices.appendChild(hint)
+  }
+
+  private updateChoiceHighlight(): void {
+    if (!this.overlayChoices || this.selectStep === 'target') return
     const items = Array.from(this.overlayChoices.children)
     items.forEach((item, index) => {
       const el = item as HTMLElement
@@ -1726,40 +1807,12 @@ export class BattleSystem {
     })
   }
 
+  /** Only the highlighted action shows its key — everything runs through the universal confirm. */
   private getActionBindingLabel(actionId: BattleActionId): string {
     if (this.inputMode === 'touch') return ''
-
-    if (this.inputMode === 'gamepad') {
-      switch (actionId) {
-        case 'attack':
-          return 'X'
-        case 'ability':
-          return 'RB'
-        case 'guard':
-          return 'A'
-        case 'escape':
-          return 'B'
-        case 'item':
-          return 'Y'
-        case 'talk':
-          return ''
-      }
-    }
-
-    switch (actionId) {
-      case 'attack':
-        return 'J'
-      case 'ability':
-        return 'Q'
-      case 'guard':
-        return 'K'
-      case 'escape':
-        return 'L'
-      case 'item':
-        return 'I'
-      case 'talk':
-        return 'T'
-    }
+    const highlighted = this.menuActions[this.highlightedActionIndex]?.id === actionId
+    if (!highlighted) return ''
+    return this.inputMode === 'gamepad' ? 'A' : 'K'
   }
 
   private buildOverlayUI(): void {
@@ -1836,9 +1889,9 @@ export class BattleSystem {
       case 'touch':
         return 'FIGHT'
       case 'gamepad':
-        return 'X. FIGHT'
+        return 'B. FIGHT'
       default:
-        return 'K. FIGHT'
+        return 'L. FIGHT'
     }
   }
 
@@ -1849,7 +1902,7 @@ export class BattleSystem {
       case 'gamepad':
         return '[Press A to return to gameplay]'
       default:
-        return '[Press J to return to gameplay]'
+        return '[Press K to return to gameplay]'
     }
   }
 

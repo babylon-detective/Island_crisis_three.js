@@ -14,10 +14,10 @@ import { type BattleActionId, BATTLE_ACTION_DEFS, getBattleActionOrder, moveBatt
 //   - Positions the camera in front of the player avatar (character screen view)
 //   - Shows a top-anchored swipeable card carousel for in-game data
 //
-// Triggers:
-//   - Keyboard:  M  (close) · ← → (navigate cards)
-//   - Gamepad:   Select (button 8)
-//   - Mobile:    ≡ button (upper-right) · touch swipe left/right
+// Triggers (the same control opens AND closes — there is no cancel button):
+//   - Keyboard:  I toggle · A/D ← → cards · W/S ↑ ↓ rows · K confirm
+//   - Gamepad:   Y toggle · d-pad/stick ◀▶ cards · ▲▼ rows · A confirm
+//   - Mobile:    ≡ button (upper-right) · swipe left/right · tap rows
 //
 // Card system:
 //   - addCard(MenuCard) registers new data screens at runtime
@@ -37,7 +37,13 @@ export interface MenuCard {
   build(stats: PlayerMenuStats): string
   /** Optional: wire up interactive behavior after build() HTML is inserted into the DOM. */
   onMount?(cardEl: HTMLDivElement, stats: PlayerMenuStats): void
+  /** Optional row navigation (W/S, d-pad ▲▼) while this card is shown. Return true if consumed. */
+  onNavigate?(dir: number): boolean
+  /** Optional universal confirm (K / gamepad A) while this card is shown. Return true if consumed. */
+  onConfirm?(): boolean
 }
+
+export type MenuInputMode = 'keyboard' | 'mouse' | 'gamepad' | 'touch'
 
 export interface PlayerMenuStats {
   hp: number
@@ -73,6 +79,8 @@ export class MenuSystem {
   private cardTrack: HTMLDivElement | null = null
   private cardTitleEl: HTMLSpanElement | null = null
   private dotsEl: HTMLDivElement | null = null
+  private hintEl: HTMLDivElement | null = null
+  private inputMode: MenuInputMode = 'keyboard'
 
   // Card carousel
   private cards: MenuCard[] = []
@@ -134,11 +142,42 @@ export class MenuSystem {
 
   /**
    * Register a new data screen.
-   * Cards appear in registration order and are navigated with ← →.
+   * Cards appear in registration order (or at `index`) and are navigated with ← →.
    * Safe to call before or after the menu is first opened.
    */
-  public addCard(card: MenuCard): void {
-    this.cards.push(card)
+  public addCard(card: MenuCard, index?: number): void {
+    if (index === undefined || index < 0 || index >= this.cards.length) this.cards.push(card)
+    else this.cards.splice(index, 0, card)
+  }
+
+  public setInputMode(mode: MenuInputMode): void {
+    this.inputMode = mode
+    this.renderHint()
+  }
+
+  // ── Input API (keyboard handled internally; gamepad routed from main) ────
+
+  /** ◀ ▶ — previous / next card. */
+  public handleCardNavigate(dir: number): boolean {
+    if (!this.isActive || this.isPaused()) return false
+    this.navigateCard(dir > 0 ? 1 : -1)
+    return true
+  }
+
+  /** ▲ ▼ — rows inside the current card (if the card is interactive). */
+  public handleRowNavigate(dir: number): boolean {
+    if (!this.isActive || this.isPaused()) return false
+    const consumed = this.cards[this.currentCardIndex]?.onNavigate?.(dir > 0 ? 1 : -1) ?? false
+    if (consumed) this.soundSystem?.playUISfx('hover')
+    return consumed
+  }
+
+  /** Universal confirm on the highlighted row of the current card. */
+  public handleConfirm(): boolean {
+    if (!this.isActive || this.isPaused()) return false
+    const consumed = this.cards[this.currentCardIndex]?.onConfirm?.() ?? false
+    if (consumed) this.soundSystem?.playUISfx('click')
+    return consumed
   }
 
   /** Open the Menu Event state. */
@@ -288,42 +327,89 @@ export class MenuSystem {
         id: 'battle-actions',
         title: 'ACTIONS',
         build: () => this.buildBattleActionsCard(),
-        onMount: (cardEl) => this.mountBattleActionsCard(cardEl),
+        onMount: (cardEl) => { this.actionsCardEl = cardEl; this.mountBattleActionsCard(cardEl) },
+        onNavigate: (dir) => this.navigateBattleActionsCard(dir),
+        onConfirm: () => this.confirmBattleActionsCard(),
       },
     ]
+  }
+
+  // ACTIONS card cursor: W/S highlights a row; confirm grabs it, W/S then moves it, confirm drops it.
+  private actionsCardEl: HTMLDivElement | null = null
+  private actionsCursor = 0
+  private actionsGrabbed = false
+
+  private navigateBattleActionsCard(dir: number): boolean {
+    const order = getBattleActionOrder()
+    if (order.length === 0) return false
+    if (this.actionsGrabbed) {
+      const next = this.actionsCursor + dir
+      if (next >= 0 && next < order.length) {
+        moveBattleAction(order[this.actionsCursor], dir > 0 ? 1 : -1)
+        this.actionsCursor = next
+      }
+    } else {
+      // Last slot is the RESET ORDER button.
+      const slots = order.length + 1
+      this.actionsCursor = (this.actionsCursor + dir + slots) % slots
+    }
+    this.rerenderBattleActionsCard()
+    return true
+  }
+
+  private confirmBattleActionsCard(): boolean {
+    const order = getBattleActionOrder()
+    if (this.actionsCursor >= order.length) {
+      resetBattleActionOrder()
+      this.actionsGrabbed = false
+    } else {
+      this.actionsGrabbed = !this.actionsGrabbed
+    }
+    this.rerenderBattleActionsCard()
+    return true
+  }
+
+  private rerenderBattleActionsCard(): void {
+    if (!this.actionsCardEl) return
+    this.actionsCardEl.innerHTML = this.buildBattleActionsCard()
+    this.mountBattleActionsCard(this.actionsCardEl)
   }
 
   /** Battle action bar order editor — read/write via BattleActionConfig, read by BattleSystem at battle start. */
   private buildBattleActionsCard(): string {
     const order = getBattleActionOrder()
+    if (this.actionsCursor > order.length) this.actionsCursor = 0
     const rows = order.map((id, i) => {
       const def = BATTLE_ACTION_DEFS[id]
       const upDisabled = i === 0
       const downDisabled = i === order.length - 1
+      const sel = i === this.actionsCursor
+      const rowBg = sel ? (this.actionsGrabbed ? 'rgba(255,216,102,0.28)' : 'rgba(255,216,102,0.12)') : 'transparent'
       return (
-        '<div style="display:flex;align-items:center;gap:10px;padding:6px 2px;border-bottom:1px solid rgba(255,255,255,0.08);">' +
+        `<div data-action-row="${i}" style="display:flex;align-items:center;gap:10px;padding:6px 4px;border-radius:6px;background:${rowBg};border-bottom:1px solid rgba(255,255,255,0.08);">` +
           `<div style="width:32px;height:32px;flex-shrink:0;border:1px solid #ffd866;border-radius:6px;` +
             `display:flex;align-items:center;justify-content:center;font-size:15px;color:#ffd866;">${def.icon}</div>` +
           '<div style="flex:1;min-width:0;">' +
             `<div style="font-size:13px;font-weight:bold;letter-spacing:1px;color:#eee;">${def.acronym}</div>` +
-            `<div style="font-size:10px;color:#888;">${def.fullLabel}</div>` +
+            `<div style="font-size:10px;color:#888;">${sel && this.actionsGrabbed ? 'moving — ▲▼ then select to drop' : def.fullLabel}</div>` +
           '</div>' +
           `<button data-move-id="${id}" data-move-dir="-1" ${upDisabled ? 'disabled' : ''} style="background:none;` +
             `border:1px solid ${upDisabled ? '#444' : '#555'};color:${upDisabled ? '#444' : '#ffd866'};` +
-            `border-radius:4px;width:28px;height:28px;font-size:13px;touch-action:manipulation;` +
-            `cursor:${upDisabled ? 'default' : 'pointer'};">◀</button>` +
+            `border-radius:4px;width:44px;height:44px;font-size:13px;touch-action:manipulation;` +
+            `cursor:${upDisabled ? 'default' : 'pointer'};">▲</button>` +
           `<button data-move-id="${id}" data-move-dir="1" ${downDisabled ? 'disabled' : ''} style="background:none;` +
             `border:1px solid ${downDisabled ? '#444' : '#555'};color:${downDisabled ? '#444' : '#ffd866'};` +
-            `border-radius:4px;width:28px;height:28px;font-size:13px;touch-action:manipulation;` +
-            `cursor:${downDisabled ? 'default' : 'pointer'};">▶</button>` +
+            `border-radius:4px;width:44px;height:44px;font-size:13px;touch-action:manipulation;` +
+            `cursor:${downDisabled ? 'default' : 'pointer'};">▼</button>` +
         '</div>'
       )
     }).join('')
 
+    const resetSel = this.actionsCursor === order.length
     return (
-      '<div style="font-size:11px;color:#888;letter-spacing:1px;margin-bottom:4px;">Battle bar order (left → right)</div>' +
+      '<div style="font-size:11px;color:#888;letter-spacing:1px;margin-bottom:4px;">Battle bar order (top = leftmost)</div>' +
       rows +
-      '<button data-reset-order style="margin-top:10px;background:none;border:1px solid #ffd866;color:#ffd866;' +
+      `<button data-reset-order style="margin-top:10px;min-height:44px;background:${resetSel ? 'rgba(255,216,102,0.18)' : 'none'};border:1px solid #ffd866;color:#ffd866;` +
         'border-radius:6px;padding:8px;font-size:12px;letter-spacing:1px;cursor:pointer;touch-action:manipulation;">RESET ORDER</button>'
     )
   }
@@ -338,11 +424,14 @@ export class MenuSystem {
         const id = btn.dataset.moveId as BattleActionId
         const dir = btn.dataset.moveDir === '-1' ? -1 : 1
         moveBattleAction(id, dir)
+        this.actionsGrabbed = false
+        this.actionsCursor = Math.max(0, getBattleActionOrder().indexOf(id))
         rerender()
       })
     })
     cardEl.querySelector<HTMLButtonElement>('[data-reset-order]')?.addEventListener('click', () => {
       resetBattleActionOrder()
+      this.actionsGrabbed = false
       rerender()
     })
   }
@@ -452,7 +541,15 @@ export class MenuSystem {
       'text-align:center;color:#b9d0d8;font-size:14px;letter-spacing:2px;' +
       'padding:4px 0 20px;font-variant-numeric:tabular-nums;'
     this.timerEl.textContent = this.formatPlaytime()
+    this.timerEl.style.paddingBottom = '4px'
     cardPanel.appendChild(this.timerEl)
+
+    // ── Control hint (input-mode aware) ─────────────────────────────────────
+    this.hintEl = document.createElement('div')
+    this.hintEl.style.cssText =
+      'text-align:center;color:#7f8a9a;font-size:11px;letter-spacing:1px;padding:0 8px 16px;'
+    cardPanel.appendChild(this.hintEl)
+    this.renderHint()
     // Timer is updated each frame via update(deltaTime) — no setInterval needed.
 
     root.appendChild(cardPanel)
@@ -466,11 +563,15 @@ export class MenuSystem {
       if (Math.abs(dx) > 40) this.navigateCard(dx < 0 ? +1 : -1)
     }, { passive: true })
 
-    // ── Keyboard left/right (active only while menu is open) ────────────────
+    // ── Keyboard (active only while menu is open). Closing is I via main. ──
     this.boundMenuKeyDown = (e: KeyboardEvent) => {
       if (this.isPaused()) return
-      if (e.key === 'ArrowLeft'  || e.key === 'a' || e.key === 'A') { e.preventDefault(); this.navigateCard(-1) }
-      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { e.preventDefault(); this.navigateCard(+1) }
+      const k = e.code
+      if (k === 'ArrowLeft' || k === 'KeyA') { e.preventDefault(); this.handleCardNavigate(-1) }
+      else if (k === 'ArrowRight' || k === 'KeyD') { e.preventDefault(); this.handleCardNavigate(+1) }
+      else if (k === 'ArrowUp' || k === 'KeyW') { e.preventDefault(); this.handleRowNavigate(-1) }
+      else if (k === 'ArrowDown' || k === 'KeyS') { e.preventDefault(); this.handleRowNavigate(+1) }
+      else if (k === 'KeyK' && !e.repeat) { e.preventDefault(); this.handleConfirm() }
     }
     document.addEventListener('keydown', this.boundMenuKeyDown)
 
@@ -490,6 +591,7 @@ export class MenuSystem {
       this.boundMenuKeyDown = null
     }
     this.timerEl = null
+    this.hintEl = null
     if (!this.panelRoot) return
     const root = this.panelRoot
     this.panelRoot = null
@@ -511,6 +613,14 @@ export class MenuSystem {
     this.currentCardIndex = ((this.currentCardIndex + delta) % n + n) % n
     this.soundSystem?.playUISfx('click')
     this.applyCardState()
+  }
+
+  private renderHint(): void {
+    if (!this.hintEl) return
+    this.hintEl.textContent =
+      this.inputMode === 'gamepad' ? '◀▶ cards · ▲▼ rows · Ⓐ select · Ⓨ close'
+      : this.inputMode === 'touch' ? 'swipe cards · tap rows · ≡ close'
+      : 'A/D cards · W/S rows · K select · I close'
   }
 
   /** Sync track position, title label, and dot indicators to currentCardIndex. */

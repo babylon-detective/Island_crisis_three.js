@@ -17,25 +17,35 @@ The project has four physical input layers:
 - Gamepad
 - Mobile touch
 
-Those inputs should not talk directly to gameplay systems in inconsistent ways.
-They should map into the same semantic actions:
+Every layer maps onto the same small set of **semantic actions**. A button is
+not tied to one feature. It means the same thing everywhere:
 
-- Move
-- Look
-- Talk / Confirm
-- Fight / Attack
-- Guard
-- Item
-- Escape / Cancel
-- Camera mode
-- Pause
+| Semantic action | Keyboard | Gamepad | Touch |
+|---|---|---|---|
+| Move / navigate highlight | `W A S D`, arrows | Left stick, D-pad | Tap ground, swipe, on-screen arrows |
+| **Universal confirm** (talk, use highlighted item) | `K` | `A` | `A` button, or tap the item itself |
+| Fight | `L` | `B` | `B` button |
+| **Quick menu** toggle (Items + Abilities rings) | `J` | `X` | 🎒 |
+| **System Menu** toggle (cards) | `I` | `Y` | ≡ |
+| Pause | `Enter` | `Start` | `IC` start button |
+| Camera mode | — | `R3` | — |
 
-The core rule is:
+The keyboard cluster **J I K L always mirrors the gamepad face buttons X Y A B**.
+`M`, `Q`, `R` and gamepad `Select` / `RB` are no longer bound.
+
+Three rules apply to every menu:
+
+1. **One confirm button.** Whatever is highlighted is used with `K` / `A`.
+   Touch can press the icon directly.
+2. **No cancel button.** Each list ends with an explicit opt-out slot, such as
+   `↩ Close`, `↩ Back` or `↩ Stay`. A dialogue tree ends with a "Goodbye"
+   choice.
+3. **Toggle to close.** A menu closes with the same control that opened it:
+   `J`/`X` for the quick menu, and `I`/`Y`/≡ for the system Menu.
+
+The core rule is still:
 
 **physical input -> semantic action -> owning gameplay system**
-
-That avoids one device working differently from another during dialogue,
-battle, or normal navigation.
 
 ---
 
@@ -45,31 +55,59 @@ battle, or normal navigation.
 
 - Movement owner: `PlayerController`
 - Camera owner: `CameraManager`
-- Proximity talk owner: `DialogueManager`
-- Proximity fight owner: `BattleSystem`
+- Proximity talk owner: `DialogueManager` (universal confirm)
+- Proximity fight owner: `BattleSystem` (fight)
+- Ledge climb: `PlayerController.updateAutoClimb` triggers it automatically
+  when you hold movement toward a climbable ledge for 0.15 s. It needs no
+  button.
+
+### Quick menu (`InventoryDisplay`)
+
+- Two stacked 3D rings. **Items** is the lower ring and **Abilities** is the
+  upper ring. Each ring ends with a `↩ Close` slot.
+- The abilities shown depend on the loop: field verbs while exploring, battle
+  verbs in battle. In dialogue, the ring shows Items only.
+- ◀ ▶ moves between slots, ▲ ▼ switches rings, and confirm uses the slot.
+- It freezes the world in the field. In battle, it reports a
+  `QuickMenuResult` back to `BattleSystem`.
+
+### System Menu (`MenuSystem`)
+
+- Card carousel: **VITALS**, **COMBAT**, **ABILITIES** and **ACTIONS**.
+- ◀ ▶ switches cards, ▲ ▼ moves between rows inside a card, and confirm acts
+  on the highlighted row.
+- **ABILITIES** shows a collapsible Loop › Category › ability tree. Confirm
+  expands or collapses a node. The detail box shows the ability's battle *and*
+  field expressions.
+- **ACTIONS**: confirm grabs a battle-bar action, ▲ ▼ moves it, and confirm
+  drops it. The last row is `RESET ORDER`.
 
 ### Dialogue modal state
 
-- Choice list owner: `DialogueManager`
+- Choice list owner: `DialogueManager`. ▲ ▼ moves between choices, and ◀ ▶
+  switches between NPCs in a cluster.
 - Confirm / continue owner: `DialogueManager`
-- Cancel / dismiss owner: `DialogueManager`
+- Dialogue has no cancel key. You leave by choosing the "Goodbye" option.
 
 ### Battle modal state
 
-- Battle action menu owner: `BattleSystem`
-- Confirm / execute owner: `BattleSystem`
-- Cancel / escape owner: `BattleSystem`
+- Two-step selection in `BattleSystem`:
+  1. ◀ ▶ highlights an action, then confirm.
+  2. If the action needs a target and the group has more than one enemy,
+     ◀ ▶ cycles through the enemies and a trailing `↩ Back` slot, then
+     confirm.
+- `ITM` / `ABL` (or `J` / `X`) open the quick-menu rings. Choosing an ability
+  that targets an enemy leads into step 2.
+- Escape is a normal battle-bar action (`ESC`).
 
-### Mobile overlays
+### Destination chooser (`ChoicePicker`)
 
-- Dialogue overlay owner: `DialogueManager`
-- Battle overlay owner: `BattleSystem`
-- Pause / start button owner: `main.ts`
+- Teleport uses it: ◀ ▶ then confirm. The last slot is `↩ Stay`.
 
 ### Gamepad routing
 
 - Hardware polling owner: `InputSystem`
-- Semantic modal routing owner: `main.ts`
+- Semantic modal routing owner: `main.ts` (`handleModalGamepadInput`)
 - Movement / look fallback owner: `PlayerController`
 
 ---
@@ -78,41 +116,24 @@ battle, or normal navigation.
 
 ### Keyboard
 
-Navigation gameplay:
+| Context | Keys |
+|---|---|
+| Navigation | `WASD` move · `Shift` run · `K` talk / confirm · `L` fight · `J` quick menu · `I` system Menu · `Enter` pause |
+| Quick menu | `A/D` slot · `W/S` ring · `K` use · `J` close |
+| System Menu | `A/D` card · `W/S` row · `K` select · `I` close |
+| Dialogue | `W/S` choice · `A/D` cluster NPC · `K` confirm / continue · `1-9` pick choice · `J` items ring |
+| Battle | `A/D` (or `W/S`) action → `K` → `A/D` target / `↩ Back` → `K` · `J` quick menu |
+| Item pickup | `K` continue |
+| Destination chooser | `A/D` choose · `K` confirm |
 
-- `W/A/S/D`: movement
-- `J` or `Enter`: talk / confirm / contextual action
-- `K`: fight / attack
-- `I`: camera mode
-- `Shift`: run
-- `Q`: open the ability menu (field context)
-- `R`: re-cast the last field ability
+Listener order:
 
-Dialogue:
-
-- `I`, `W`, `ArrowUp`: previous choice
-- `K`, `S`, `ArrowDown`: next choice
-- `J`, `Enter`: confirm current choice / continue
-- `L`, `Escape`: cancel / close dialogue
-
-Battle:
-
-- `W`, `ArrowUp`: previous action
-- `S`, `ArrowDown`: next action
-- `J`: attack
-- `K`: guard
-- `I`: item
-- `Q`: abilities (ABL)
-- `L`, `Escape`: escape
-- `Enter`: confirm currently highlighted action
-
-Ability menu (battle or field; it owns the keyboard while open through a
-capture-phase `window` listener, and only `F2` passes through):
-
-- `W` / `S`: select ability
-- `A` / `D`: switch category
-- `Enter`, `Space`, `J`: cast
-- `Escape`, `L`, `Q`, `Backspace`: close
+- `main.ts` registers its `document` keydown listener first. It owns the `J`
+  and `I` toggles and `F2` (debug).
+- The quick menu and the destination chooser listen in the **window capture
+  phase**. They call `stopImmediatePropagation()` only for the keys they own,
+  so battle, dialogue and player listeners never see those keys, while `J`,
+  `I`, `Enter` and `F2` still reach `main.ts`.
 
 ### Mouse
 
@@ -122,65 +143,35 @@ Navigation gameplay:
 - Left click: `TALK`
 - Right click: `FIGHT`
 
-Rules:
-
-- Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation
-- Mouse clicks do not force actions during dialogue, battle, camera fade, or
-  debug freeview
-- If left click does not find a gameplay interaction, the existing canvas click
-  logic still runs
+Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
 
 ### Gamepad
 
-Navigation gameplay:
+| Context | Buttons |
+|---|---|
+| Navigation | Left stick move · right stick look · `A` talk / confirm · `B` fight · `X` quick menu · `Y` system Menu · `R3` camera · `Start` pause |
+| Quick menu | ◀ ▶ slot · ▲ ▼ ring · `A` use · `X` close |
+| System Menu | ◀ ▶ card · ▲ ▼ row · `A` select · `Y` close |
+| Dialogue | ▲ ▼ choice · ◀ ▶ cluster NPC · `A` confirm |
+| Battle | ◀ ▶ action → `A` → ◀ ▶ target → `A` · `X` quick menu |
 
-- Left stick / D-pad: movement
-- Right stick: camera look
-- `A`: confirm / talk
-- `X`: fight / attack
-- `R3`: camera mode
-- `RB`: open the ability menu
-- `Start`: pause
+`GamepadPlayerInput` provides:
 
-Dialogue:
-
-- D-pad up / left stick up edge: previous choice
-- D-pad down / left stick down edge: next choice
-- `A`: confirm / continue
-- `B`: cancel / close
-
-Battle:
-
-- D-pad up / left stick up edge: previous action
-- D-pad down / left stick down edge: next action
-- `X`: attack
-- `A`: guard
-- `Y`: item
-- `RB`: abilities (ABL)
-- `B`: escape
-
-While the ability menu is open, `handleModalGamepadInput` routes to it first:
-D-pad/stick up and down select an ability, left and right switch category,
-`A` or `X` casts, and `B` or `RB` closes.
+- Edge-triggered fields: `confirmPressed`, `fightPressed`, `quickMenuPressed`,
+  `systemMenuPressed`, `navigateX`, `navigateY`
+- Held fields: `jump` (A), `action` (B)
 
 ### Mobile touch
 
-Navigation gameplay:
-
-- Tap ground: tap-to-navigate marker
-- Drag on look side: camera rotation
-- Double tap + hold on navigate side: run modifier
-- Prompt tap: `TALK` or `FIGHT`
-
-Dialogue:
-
-- Tap a dialogue choice: execute directly
-- Tap continue hint: close / continue
-
-Battle:
-
-- Tap `Attack`, `Guard`, `Escape`, `Items`: execute directly
-- No touch-only highlight step is required before execution
+- Navigation: tap ground to move · drag to look · `A` / `B` buttons · 🎒 quick
+  menu · ≡ system Menu.
+- Quick menu: a 5-button bar (◀ ▼ Use ▲ ▶) with 44 px targets. You can also
+  swipe horizontally for slots and vertically for rings.
+- System Menu: swipe to change cards. Tap a row to select it, and tap it again
+  to activate it.
+- Battle: tap an action chip, then tap an enemy chip or `↩ Back`.
+- All layouts are designed for a phone width first. Panels are
+  `min(420px, 100vw - 24px)` wide and touch targets are at least 44 px.
 
 ---
 
@@ -188,86 +179,74 @@ Battle:
 
 ### Keyboard flow
 
-Keyboard events are split by owner:
-
-- `PlayerController` owns navigation gameplay input
-- `DialogueManager` owns active dialogue keyboard input
-- `BattleSystem` owns active battle keyboard input
-
-Important constraint:
-
-- `PlayerController` must not remap modal keys differently from the modal
-  systems, or the same key will behave differently depending on who consumes it
+- `PlayerController` polls held `K` / `L` and routes them in this order:
+  battle → dialogue → pickup.
+- While `setContextInputBlocker` returns true, confirm and fight are swallowed.
+  It returns true when the quick menu, the system Menu or the chooser is open,
+  or the game is paused.
+- While a world-freezing menu is open, `PlayerController.update` doesn't run.
+  `main.ts` calls `suppressHeldActions()` every frame instead, so a key still
+  held when the menu closes does not fire in the world.
 
 ### Gamepad flow
 
-Gamepad is different because hardware polling happens in `InputSystem`.
-
-Flow:
-
-1. `InputSystem` polls hardware and produces `GamepadPlayerInput`
-2. `main.ts` checks for active modal systems
-3. If dialogue or battle is active, `main.ts` sends semantic actions to the
-   owning modal system first
-4. If modal input was consumed, `PlayerController` receives a neutral gamepad
-   input so movement or gameplay actions are not double-fired
-5. If no modal owns the input, `PlayerController` receives the original input
+1. `InputSystem` polls the hardware and produces `GamepadPlayerInput`.
+2. `main.ts` → `handleModalGamepadInput`, in this priority order:
+   chooser → item pickup → quick menu → system Menu → battle → dialogue.
+3. If a modal consumed the input, `PlayerController` receives neutral input.
+   `gamepadHoldLatch` keeps `A` / `B` masked until they are released, so the
+   press that closed a menu cannot confirm, fight or jump in the world.
+4. `X` / `Y` toggles run only if no modal consumed the input that frame, so a
+   close can't immediately reopen.
 
 ### Touch flow
 
-Touch is split between:
-
-- `PlayerController` for tap-to-move and touch-look
-- `DialogueManager` for dialogue overlay taps
-- `BattleSystem` for battle overlay taps
-- `main.ts` for pause button
+- `PlayerController`: tap-to-move, touch look, virtual `A` / `B`
+- `InventoryDisplay`: ring bar and swipes
+- `MenuSystem`: card swipes and row taps
+- `DialogueManager` / `BattleSystem`: overlay taps
+- `main.ts`: `IC` (pause), ≡ and 🎒 (`toggleSystemMenu` / `toggleQuickMenu`)
 
 ### Mouse flow
 
-Mouse gameplay actions now route through `main.ts`:
-
-1. Left click tries `DialogueManager.handleActionButton()`
-2. Right click tries `BattleSystem.handleAttackButton()`
-3. Only when navigation gameplay is active
-4. Freeview, dialogue, battle, and camera fade block those actions
+1. Left click tries `DialogueManager.handleActionButton()`.
+2. Right click tries `BattleSystem.handleAttackButton()`.
+3. These only apply while navigation gameplay is active.
 
 ---
 
 ## 5. Current Files
 
-Primary files involved in input complexity:
-
-- `src/main.ts`
-- `src/systems/InputSystem.ts`
-- `src/systems/PlayerController.ts`
-- `src/systems/DialogueSystem.ts`
-- `src/systems/BattleSystem.ts`
-- `src/systems/CameraManager.ts`
-
-Responsibilities:
-
-- `main.ts`: global routing, active input mode, mouse gameplay clicks,
-  mobile pause button
-- `InputSystem.ts`: hardware polling and low-level gamepad parsing
-- `PlayerController.ts`: movement, touch look, tap-to-navigate, gameplay input
-- `DialogueSystem.ts`: dialogue prompt, overlay, choice navigation, confirm,
-  cancel
-- `BattleSystem.ts`: battle prompt, overlay, menu actions, confirm, cancel
-- `CameraManager.ts`: gameplay, dialogue, battle, freeview camera states
+- `src/main.ts`: global routing, the `toggleQuickMenu` / `toggleSystemMenu`
+  helpers, `handleModalGamepadInput`, the gamepad hold latch and the mobile
+  buttons
+- `src/systems/InputSystem.ts`: hardware polling and `GamepadPlayerInput`
+- `src/systems/PlayerController.ts`: movement, `K` / `L` contextual routing,
+  the context blocker and auto-climb
+- `src/systems/InventoryDisplay.ts`: tiered quick-menu rings
+- `src/systems/MenuSystem.ts`: system Menu cards, with the `MenuCard`
+  hooks `onNavigate` / `onConfirm`
+- `src/systems/abilities/AbilityMenuCard.ts`: the ABILITIES card
+- `src/systems/abilities/ChoicePicker.ts`: the destination chooser
+- `src/systems/DialogueSystem.ts`: dialogue prompt, choices and confirm
+- `src/systems/BattleSystem.ts`: action → target selection and quick-menu
+  results
+- `src/systems/CameraManager.ts`: camera states
 
 ---
 
 ## 6. Modal Safety Rules
 
-These rules are required to prevent stuck-input bugs:
-
-- Only one modal owner should consume confirm/cancel at a time
-- Dialogue state must end when gameplay camera resumes
-- Battle state must block gameplay movement while active
-- Touch look deltas must be consumed once per move event to prevent sticky
-  camera motion
-- Gamepad modal input must be consumed before it reaches `PlayerController`
-- Mouse click actions must be blocked while camera fade is active
+- Only one owner consumes confirm at a time. The quick menu, system Menu and
+  chooser block `PlayerController` confirm while they are open.
+- A press that closes a modal must not leak into the world. This is enforced
+  by `suppressHeldActions()` for the keyboard and `gamepadHoldLatch` for the
+  gamepad.
+- The toggle that opened a menu is the only way to close it. Lists always end
+  with an opt-out slot.
+- Battle state blocks gameplay movement while it is active.
+- Gamepad modal input is consumed before it reaches `PlayerController`.
+- Mouse click actions are blocked while a camera fade is active.
 
 ---
 
@@ -332,14 +311,20 @@ That would remove most of the current cross-checking between systems.
 
 Whenever input changes, verify all of these:
 
-- Keyboard `J/K/I/L` works in navigation, dialogue, and battle
-- Gamepad `A/B/X/Y` and D-pad work in dialogue and battle
-- Touch drag camera does not stick or drift
-- Touch battle actions execute on tap, not highlight-only
-- Left click talks during navigation gameplay
-- Right click fights during navigation gameplay
-- Dialogue closes when gameplay camera resumes
-- Movement is blocked during dialogue and battle
+- `K` / `A` talks, continues dialogue, picks up items, and confirms battle
+  actions and targets.
+- `L` / `B` starts a fight near an enemy.
+- `J` / `X` opens and closes the quick menu in the field, in dialogue (items
+  only) and in battle.
+- `W` / `S` (▲ ▼) switches between the Items and Abilities rings.
+- `I` / `Y` / ≡ opens and closes the system Menu. The ABILITIES card tree
+  expands with confirm.
+- In battle, a group of two or more enemies gives you the target step. `↩ Back`
+  returns you to action select.
+- Closing a menu with `K` / `A` doesn't trigger talk, jump or fight in the
+  world.
+- Holding toward a climbable ledge climbs it automatically.
+- Touch drag camera does not stick or drift. Battle chips execute on tap.
 
 ---
 

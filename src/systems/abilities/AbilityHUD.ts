@@ -2,7 +2,7 @@
  * AbilityHUD — field-loop feedback for the ability system:
  *   - toast messages (cast results, effect expiry)
  *   - EP / status / active-effect chip
- *   - contextual hint: "❄️ Frost → freeze into a pillar  [Q]"
+ *   - contextual hint: "❄️ Frost → freeze into a pillar  [J]"
  */
 import type { AbilitySystem } from './AbilitySystem'
 import { STATUS_LABELS } from './StatusEffects'
@@ -67,7 +67,7 @@ export class AbilityHUD {
     const leader = a.getLeader()
     const status = leader ? leader.status.list().map(s => STATUS_LABELS[s.id].icon).join('') : ''
     const effects = a.getActiveEffects().map(e => `${e.id} ${Math.ceil(e.remaining)}s`).join(' · ')
-    this.chip.textContent = `✦ EP ${a.getEP()}/${a.getMaxEP()}${status ? '  ' + status : ''}${effects ? '  · ' + effects : ''}  [Q]`
+    this.chip.textContent = `✦ EP ${a.getEP()}/${a.getMaxEP()}${status ? '  ' + status : ''}${effects ? '  · ' + effects : ''}  [J · X]`
 
     this.hintTimer -= dt
     if (this.hintTimer > 0) return

@@ -151,6 +151,10 @@ export class PlayerController {
   private actionConsumedThisPress: boolean = false
   private attackConsumedThisPress: boolean = false
   private climbConsumedThisPress: boolean = false
+  /** Seconds the player has been pushing toward a climbable ledge. */
+  private climbHoldTimer = 0
+  private readonly AUTO_CLIMB_HOLD_TIME = 0.15
+  private contextInputBlocker: (() => boolean) | null = null
   // Climb system (optional — set after construction)
   private climbSystem: ClimbSystem | null = null
   // Climb hint text shown near the top of screen
@@ -215,9 +219,7 @@ export class PlayerController {
     jump: boolean
     run: boolean
     action: boolean
-    cancel: boolean
     cameraMode: boolean
-    select: boolean
     menu: boolean
   } = {
     movement: new THREE.Vector2(),
@@ -225,9 +227,7 @@ export class PlayerController {
     jump: false,
     run: false,
     action: false,
-    cancel: false,
     cameraMode: false,
-    select: false,
     menu: false
   }
   
@@ -513,11 +513,6 @@ export class PlayerController {
       event.preventDefault()
     }
 
-    // L key — attempt ledge climb
-    if (event.code === 'KeyL' && !this.climbConsumedThisPress) {
-      this.tryClimb()
-    }
-    
     this.keyStates.set(event.code, true)
     this.updateInputState()
     
@@ -537,15 +532,10 @@ export class PlayerController {
     const keyBackward = this.keyStates.get('KeyS') || false
     const keyLeft = this.keyStates.get('KeyA') || false
     const keyRight = this.keyStates.get('KeyD') || false
-    const keyConfirm = this.keyStates.get('KeyJ') || false
-    const keyAttack = this.keyStates.get('KeyK') || false
+    // J I K L mirror gamepad X Y A B: K = confirm/talk, L = fight.
+    const keyConfirm = this.keyStates.get('KeyK') || false
+    const keyAttack = this.keyStates.get('KeyL') || false
     const keyRun = (this.keyStates.get('ShiftLeft') || this.keyStates.get('ShiftRight')) || false
-    const keyCamera = this.keyStates.get('KeyI') || false
-
-    // Release climb guard when L is no longer held
-    if (!this.keyStates.get('KeyL')) {
-      this.climbConsumedThisPress = false
-    }
 
 
     // (WASD debug logging removed to avoid per-frame console.log overhead)
@@ -572,7 +562,7 @@ export class PlayerController {
     this.input.confirm = keyConfirm || this.gamepadInput.jump || this.virtualJumpPressed
     this.input.attack = keyAttack || this.gamepadInput.action || this.virtualAttackPressed
     this.input.run = keyRun || this.gamepadInput.run || touchRun
-    this.input.camera = keyCamera || this.gamepadInput.cameraMode
+    this.input.camera = this.gamepadInput.cameraMode
     
     // Store analog values for smooth movement (gamepad only).
     if (this.gamepadInput.movement.length() > 0.1) {
@@ -994,9 +984,7 @@ export class PlayerController {
       jump: input.jump,
       run: input.run,
       action: input.action,
-      cancel: input.cancel,
       cameraMode: input.cameraMode,
-      select: input.select,
       menu: input.menu
     }
     
@@ -1070,6 +1058,8 @@ export class PlayerController {
   private updateMovement(deltaTime: number): void {
     // ---- Contextual confirm button (battle / dialogue) ----
     const confirmPressed = this.input.jump || this.input.confirm
+    // A modal UI (quick menu / system Menu) owns confirm while it is open.
+    if (confirmPressed && this.contextInputBlocker?.()) this.actionConsumedThisPress = true
     if (confirmPressed && !this.actionConsumedThisPress) {
       const source = this.getConfirmInputSource()
       let consumed = false
@@ -1102,6 +1092,7 @@ export class PlayerController {
 
     // ---- Attack button (battle initiation) ----
     const attackPressed = this.input.attack
+    if (attackPressed && this.contextInputBlocker?.()) this.attackConsumedThisPress = true
     if (attackPressed && !this.attackConsumedThisPress) {
       const source = this.getAttackInputSource()
       if (this.battleManager) {
@@ -1120,10 +1111,6 @@ export class PlayerController {
     }
     if (!attackPressed) {
       this.attackConsumedThisPress = false
-    }
-
-    if (this.battleManager?.isBattleActive() && this.gamepadInput.cancel) {
-      this.battleManager.handleEscapeInput('gamepad')
     }
 
     // Block movement while dialogue or battle is active
@@ -1304,10 +1291,51 @@ export class PlayerController {
       }
     }
 
+    this.updateAutoClimb(deltaTime)
+
     // Reset jump flag when on ground
     if (this.state.onGround) {
       this.state.canJump = true
     }
+  }
+
+  /** Ledge climb needs no button: hold toward a climbable ledge briefly. */
+  private updateAutoClimb(deltaTime: number): void {
+    const holdingMove = this.input.forward || this.input.backward || this.input.left || this.input.right
+    if (!this.climbSystem || !holdingMove || !this.state.onGround || this.state.isSwimming || !this.isClimbableAhead()) {
+      this.climbHoldTimer = 0
+      this.climbConsumedThisPress = false
+      return
+    }
+    if (this.climbConsumedThisPress) return
+    this.climbHoldTimer += deltaTime
+    if (this.climbHoldTimer >= this.AUTO_CLIMB_HOLD_TIME) {
+      this.climbHoldTimer = 0
+      this.tryClimb()
+    }
+  }
+
+  private isClimbableAhead(): boolean {
+    if (!this.climbSystem) return false
+    const yaw = this.mesh?.rotation.y ?? 0
+    const facingDir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw))
+    const feetY = this.state.position.y - this.config.height * 0.5
+    const playerFeet = new THREE.Vector3(this.state.position.x, feetY, this.state.position.z)
+    return !!this.climbSystem.checkClimbable(playerFeet, facingDir, this.config.radius, this.config.height)
+  }
+
+  /** While this returns true, confirm/fight are not routed to battle/dialogue/pickup. */
+  public setContextInputBlocker(fn: (() => boolean) | null): void {
+    this.contextInputBlocker = fn
+  }
+
+  /**
+   * Call every frame while a world-freezing menu is open (update() isn't running):
+   * a confirm/fight key still held when the menu closes must not fire in the world.
+   */
+  public suppressHeldActions(): void {
+    if (this.input.jump || this.input.confirm) this.actionConsumedThisPress = true
+    if (this.input.attack) this.attackConsumedThisPress = true
   }
 
   private updatePhysics(deltaTime: number): void {
@@ -1851,7 +1879,7 @@ export class PlayerController {
     this.pickupManager = manager
   }
 
-  /** Provide the ClimbSystem so the player can vault/climb platforms with L. */
+  /** Provide the ClimbSystem so the player auto-climbs ledges they push toward. */
   public setClimbSystem(system: ClimbSystem): void {
     this.climbSystem = system
     this.buildClimbHintUI()
@@ -1865,7 +1893,7 @@ export class PlayerController {
       'position:fixed;top:16px;left:50%;transform:translateX(-50%);' +
       'color:#ffe0a0;font-family:"Courier New",monospace;font-size:14px;letter-spacing:2px;' +
       'text-shadow:0 2px 8px rgba(0,0,0,0.9);pointer-events:none;z-index:9900;display:none;'
-    el.textContent = '[ L ] CLIMB'
+    el.textContent = '▲ HOLD TOWARD LEDGE TO CLIMB'
     document.body.appendChild(el)
     this.climbHintEl = el
   }
@@ -2184,14 +2212,14 @@ export class PlayerController {
 
   private getConfirmInputSource(): InputTraceSource {
     if (this.virtualJumpPressed) return 'touch'
-    if (this.keyStates.get('KeyJ') || this.keyStates.get('Enter') || this.keyStates.get('NumpadEnter')) return 'keyboard'
+    if (this.keyStates.get('KeyK') || this.keyStates.get('Enter') || this.keyStates.get('NumpadEnter')) return 'keyboard'
     if (this.gamepadInput.jump) return 'gamepad'
     return 'system'
   }
 
   private getAttackInputSource(): InputTraceSource {
     if (this.virtualAttackPressed) return 'touch'
-    if (this.keyStates.get('KeyK')) return 'keyboard'
+    if (this.keyStates.get('KeyL')) return 'keyboard'
     if (this.gamepadInput.action) return 'gamepad'
     return 'system'
   }

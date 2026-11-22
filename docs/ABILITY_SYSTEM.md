@@ -187,8 +187,12 @@ of exploration.
 
 ## 5. Combat abilities
 
-Battle abilities are reached through the **ABL ✨** battle action (`Q` / gamepad
-`RB`). Each cast takes the player's turn, and the enemy acts afterwards.
+Battle abilities are reached through the **ABL ✨** battle action, or by
+toggling the quick menu (`J` / gamepad `X`) and pressing ▲ to switch to the
+Abilities ring. If the ability targets one enemy and the encounter has more
+than one, the battle moves to the target step: ◀ ▶ picks an enemy or `↩ Back`,
+and confirm (`K` / `A`) casts. Each cast takes the player's turn, and the enemy
+acts afterwards.
 
 ### A. Direct damage
 | Subcategory | Abilities |
@@ -352,7 +356,8 @@ src/systems/abilities/
 ├── StatusEffects.ts       CombatantStatus: stages, statuses, durations, labels
 ├── FieldInteractables.ts  INTERACTABLE_KINDS (state machines) + FieldInteractableSystem
 ├── AbilitySystem.ts       Learned set, EP, charges, battle math, field casting, timed effects
-├── AbilityMenu.ts         Shared battle/field menu (categories × subcategories)
+├── AbilityMenuCard.ts     System Menu ABILITIES card (Loop › Category › ability tree)
+├── ChoicePicker.ts        One-row destination chooser (Teleport) with a `↩ Stay` slot
 ├── AbilityHUD.ts          EP/status chip, toasts, contextual hint
 └── AbilityRuntime.ts      Composition root: wires systems, FieldServices, debug panel, window helpers
 ```
@@ -371,7 +376,10 @@ src/systems/abilities/
   * `PlayerController.setAbilityModifiers`: speed, gravity, maximum fall speed,
     sink offset and opacity.
   * `NPCAISystem.setAwarenessMultiplier` and `sleepNPC`.
-  * `InventoryDisplay.setItemEffectHook`.
+  * `InventoryDisplay.setItemEffectHook` and `setAbilitySource`. The latter
+    receives `AbilityRuntime.createQuickAbilitySource()`, which feeds the
+    context-dependent Abilities ring.
+  * `MenuSystem.addCard(createAbilitiesMenuCard(...))`.
 * **Persistence:** the learned set is saved in
   `localStorage['island-crisis.abilities.v1']`. `learnAllOnStart` is `true`
   during development.
@@ -431,17 +439,19 @@ fieldInteractables.spawn({ kind: 'weeds', x: 4, z: -32, data: { hides: 'secret-o
 
 | Input | Field | Battle |
 |---|---|---|
-| `Q` / gamepad `RB` | Open the ability menu | ABL action: open the ability menu |
-| `R` | Re-cast the last field ability | — |
-| Menu: `W` / `S` | Select ability | Select ability |
-| Menu: `A` / `D` | Switch category | Switch category |
-| Menu: `Enter` / `Space` / `J` | Cast | Cast |
-| Menu: `Esc` / `L` / `Q` / `Backspace` | Close | Close |
+| `J` / gamepad `X` / 🎒 | Toggle the quick menu | Toggle the quick menu (or choose `ITM` / `ABL`) |
+| Ring: `W` / `S` (▲ ▼) | Switch between the Items and Abilities rings | Same |
+| Ring: `A` / `D` (◀ ▶) | Select a slot (`↩ Close` is last) | Same |
+| Ring: `K` / `A` | Cast | Cast, then the target step for single-enemy abilities in a group |
+| `I` / gamepad `Y` / ≡ | System Menu → **ABILITIES** card | Same |
+| Chooser: ◀ ▶, `K` / `A` | Teleport destination, or `↩ Stay` | — |
 
-The menu only shows categories that make sense in the current context. Battle
-hides FIELD, the field hides COMBAT, and SHARED is always listed. Abilities that
-can't be used are greyed out, and the footer gives the reason. The footer also
-shows **both** of a verb's expressions, so the player learns the cross-loop
+The Abilities ring only shows abilities that make sense in the current loop:
+field and shared verbs while exploring, combat and shared verbs in battle.
+Abilities that can't be used are greyed out, with the reason shown. The system
+Menu **ABILITIES** card is a read-only browser of the whole hierarchy
+(Loop › Category › ability). Its detail box shows **both** of a verb's
+expressions (⚔ Battle / 🧭 Field), so the player learns the cross-loop
 vocabulary. When the player faces an interactable, the HUD hints at it, for
 example `Puddle: ❄️ Frost → freeze into a pillar`.
 
@@ -457,7 +467,7 @@ The debug editor has an **Abilities ✨** panel (right edge) with three sections
 * **Resources & Rules**: the config sliders, EP, charges and beach (sand)
   settings, plus print config.
 * **Catalog**: pick an ability, rename it, cast, learn, forget, learn all, reset,
-  open the menu, print state and print the catalog.
+  print state and print the catalog.
 * **Field Interactables**: spawn or clear the test course, set the retreat
   point, print the specs.
 

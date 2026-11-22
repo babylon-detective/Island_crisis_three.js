@@ -32,7 +32,6 @@ character, animation, collision, and shader pipelines.
 | **Mouse drag** | Rotate camera (free view mode) |
 | **Scroll / Pinch** | Zoom |
 | **Gamepad R3** | Cycle gameplay cameras (same as C key) |
-| **Gamepad Select** | Cycle gameplay cameras (same as C key) |
 | **Mobile 📷** | Cycle gameplay cameras (touch button) |
 
 Free View is a debug-only camera for inspecting the scene. It is not part of
@@ -49,12 +48,25 @@ or through the debug console (`switchCamera('freeview')`).
 | **Shift** | Run (hold) |
 | **Ctrl** | Crouch (hold) |
 
-### Abilities
+### Unified controls (menus, talk, battle)
 
-| Key | Action |
-|-----|--------|
-| **Q** / **Gamepad RB** | Open the ability menu (field), or the ABL action (battle) |
-| **R** | Re-cast the last field ability |
+Keyboard `J I K L` mirrors gamepad `X Y A B`. There is **one confirm button**
+and **no cancel button**. Every list ends with an opt-out slot (`↩ Close`,
+`↩ Back` or `↩ Stay`), and a menu closes with the same control that opened it.
+
+| Keyboard | Gamepad | Touch | Action |
+|---|---|---|---|
+| **K** | **A** | A button / tap item | Universal confirm: talk, continue, pick up, use highlighted entry |
+| **L** | **B** | B button | Fight (start a battle near an enemy) |
+| **J** | **X** | 🎒 | Toggle quick menu: Items ring + Abilities ring (field, dialogue, battle) |
+| **I** | **Y** | ≡ | Toggle system Menu (VITALS · COMBAT · ABILITIES · ACTIONS cards) |
+| **A / D**, ← → | ◀ ▶ | swipe / ◀ ▶ | Move highlight: ring slot, Menu card, battle action or target |
+| **W / S**, ↑ ↓ | ▲ ▼ | swipe / ▲ ▼ | Switch ring tier, Menu row, dialogue choice |
+| **Enter** | **Start** | IC button | Pause |
+| hold toward ledge | hold toward ledge | hold toward ledge | Auto-climb |
+
+**Battle:** use ◀ ▶ to pick an action and press confirm. In a group of enemies,
+use ◀ ▶ to pick a target (or `↩ Back`) and press confirm again.
 
 See [`docs/ABILITY_SYSTEM.md`](docs/ABILITY_SYSTEM.md) for the full Combat / Field / Shared hierarchy.
 

@@ -1,9 +1,10 @@
 /**
  * AbilityRuntime — composition root for the ability system.
  *
- * Builds AbilitySystem + FieldInteractableSystem + AbilityMenu + AbilityHUD and
+ * Builds AbilitySystem + FieldInteractableSystem + ChoicePicker + AbilityHUD and
  * implements the FieldServices / FieldHooks adapters against the game's
- * concrete systems, so main.ts only needs: construct → update(dt) → key hooks.
+ * concrete systems. Abilities are chosen from the tiered quick-menu ring
+ * (InventoryDisplay) via `createQuickAbilitySource()`.
  */
 import * as THREE from 'three'
 import type { CollisionSystem } from '../CollisionSystem'
@@ -18,10 +19,11 @@ import type { GUI } from 'three/examples/jsm/libs/lil-gui.module.min.js'
 import { registerEditorPanel, addEditorPrintButton } from '../DebugGUIManager'
 import { AbilitySystem, type FieldServices, type PartyMember, type PlayerAbilityModifiers } from './AbilitySystem'
 import { FieldInteractableSystem } from './FieldInteractables'
-import { AbilityMenu } from './AbilityMenu'
+import { ChoicePicker } from './ChoicePicker'
 import { AbilityHUD } from './AbilityHUD'
 import { CombatantStatus } from './StatusEffects'
 import { pathLabel } from './AbilityCatalog'
+import type { QuickAbilitySource } from '../InventoryDisplay'
 import type { Element } from './AbilityTypes'
 
 export interface AbilityRuntimeDeps {
@@ -48,7 +50,8 @@ interface Burst { mesh: THREE.Mesh; t: number }
 export class AbilityRuntime {
   readonly abilities: AbilitySystem
   readonly field: FieldInteractableSystem
-  readonly menu: AbilityMenu
+  /** Destination chooser (Teleport). Navigated with ←/→ and the universal confirm. */
+  readonly picker: ChoicePicker
   readonly hud: AbilityHUD
   private deps: AbilityRuntimeDeps
   private retreatPoint: THREE.Vector3
@@ -82,7 +85,7 @@ export class AbilityRuntime {
       isSandMode: () => this.abilities.isEffectActive('sand'),
     })
 
-    this.menu = new AbilityMenu(this.abilities)
+    this.picker = new ChoicePicker()
     this.hud = new AbilityHUD(this.abilities)
 
     const status = new CombatantStatus()
@@ -95,7 +98,7 @@ export class AbilityRuntime {
     }
     this.abilities.addPartyMember(leader)
     this.abilities.setField(this.field, this.buildServices())
-    deps.battle.setAbilitySystem(this.abilities, this.menu)
+    deps.battle.setAbilitySystem(this.abilities)
 
     this.abilities.onEvent(e => {
       if (e.type === 'cast' && e.context === 'field') {
@@ -146,7 +149,7 @@ export class AbilityRuntime {
         d.npcs.setInteractionCooldown(id, seconds * 1000)
       },
       getRetreatPoint: () => this.retreatPoint.clone(),
-      pickDestination: (title, options, cb) => this.menu.openList(title, options, cb),
+      pickDestination: (title, options, cb) => this.picker.open(title, options, cb),
       isOnSand: pos => {
         if (!this.runtimeConfig.beachCountsAsSand || d.player.isSwimming()) return false
         const g = d.collision.getGroundHeight(pos.x, pos.z)
@@ -168,32 +171,35 @@ export class AbilityRuntime {
 
   // ── Public API (main.ts) ────────────────────────────────────────────────
 
-  /** World frozen while the ability menu is open in the field. */
-  freezesWorld(): boolean {
-    return this.menu.isOpen() && !this.deps.battle.isBattleActive()
+  /** True while the destination chooser is up (world frozen, confirm routed to it). */
+  isPickerOpen(): boolean {
+    return this.picker.isOpen()
   }
 
-  isMenuOpen(): boolean {
-    return this.menu.isOpen()
-  }
-
-  openFieldMenu(): void {
-    if (this.menu.isOpen()) return
-    this.menu.openAbilities('field', id => this.cast(id))
+  /** Adapter consumed by the quick-menu ring's Abilities tier. */
+  createQuickAbilitySource(): QuickAbilitySource {
+    const a = this.abilities
+    return {
+      list: context => a.getAvailable(context).map(def => ({
+        id: def.id,
+        name: def.name,
+        icon: def.icon,
+        color: ELEMENT_COLORS[def.element],
+        cost: def.cost,
+        summary: a.describeFor(def, context),
+        blockedReason: a.checkUsable(def.id, context),
+      })),
+      castField: id => {
+        const res = a.castInField(id)
+        return { ok: res.ok, message: res.messages.join(' ') }
+      },
+      getEPLabel: () => `EP ${a.getEP()}/${a.getMaxEP()}`,
+    }
   }
 
   cast(id: string): boolean {
     if (this.deps.battle.isBattleActive()) return this.deps.battle.castBattleAbility(id)
     return this.abilities.castInField(id).ok
-  }
-
-  recastLast(): void {
-    const last = this.abilities.getLastFieldAbility()
-    if (!last) {
-      this.hud.toast('No field ability used yet. Press Q to choose one.', 'info')
-      return
-    }
-    this.cast(last)
   }
 
   setRetreatPoint(p: THREE.Vector3): void {
@@ -204,7 +210,7 @@ export class AbilityRuntime {
   update(dt: number, exploring: boolean): void {
     this.field.update(dt)
     if (exploring) this.abilities.updateField(dt)
-    this.hud.setVisible(exploring || this.menu.isOpen())
+    this.hud.setVisible(exploring || this.picker.isOpen())
     if (exploring) this.hud.update(dt)
 
     if (this.transport) {
@@ -303,7 +309,6 @@ export class AbilityRuntime {
             f.add({ forget: () => a.forget(pick.id) }, 'forget').name('Forget')
             f.add({ all: () => a.learnAll() }, 'all').name('Learn all')
             f.add({ reset: () => a.resetLearned() }, 'reset').name('Reset to starter set')
-            f.add({ open: () => this.openFieldMenu() }, 'open').name('Open field menu')
             f.add({ print: () => a.printState() }, 'print').name('Print state')
             addEditorPrintButton(f, 'Ability Catalog', () => a.getAllDefinitions().map(d => ({
               id: d.id, name: d.name, nameStatus: d.nameStatus, path: d.path.join('/'), overlap: d.overlap, cost: d.cost,
