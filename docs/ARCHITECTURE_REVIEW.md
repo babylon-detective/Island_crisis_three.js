@@ -67,6 +67,9 @@ walking under arches remain impossible until 1.3 is done.
 
 ### 1.3 Recommended architecture
 
+> Superseded in detail by [`ENVIRONMENT_COLLISION_PLAN.md`](ENVIRONMENT_COLLISION_PLAN.md),
+> which adds the building-block pipeline and a phased migration.
+
 1. **Split collision meshes in Blender** by intent and adopt a naming contract:
    * `COL_Ground_*` → heightmap / walkable surfaces
    * `COL_Wall_*` → vertical blockers

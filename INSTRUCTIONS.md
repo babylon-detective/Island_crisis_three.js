@@ -371,6 +371,10 @@ Not used for character skeletal animation.
 
 ## Collision Pipeline
 
+> ⚠️ The current heightmap-based collision cannot represent stairs, walls or
+> interiors in `level_01.glb`. See [`docs/ENVIRONMENT_COLLISION_PLAN.md`](docs/ENVIRONMENT_COLLISION_PLAN.md)
+> for the planned overhaul.
+
 ### Architecture
 
 ```
