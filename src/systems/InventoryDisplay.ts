@@ -105,6 +105,14 @@ const RING_RADIUS = 2.0
 const FOCUS_Y = 1.25
 /** Vertical distance between stacked rings. */
 const TIER_SPACING = 1.15
+/**
+ * Camera-clearance fade: slots on the camera's side of the player (the back of
+ * the ring in close shots such as battle 'playerCloseUp') fade out so they never
+ * fill the lens. A slot fully hides when it is this close to the camera…
+ */
+const CAMERA_HIDE_DIST = 1.4
+/** …and is fully visible again beyond this distance. */
+const CAMERA_CLEAR_DIST = 2.8
 const TIER_STYLE: Record<QuickMenuTier, { color: number; title: string }> = {
   items:     { color: 0xffd866, title: 'Items' },
   abilities: { color: 0x9fd8ff, title: 'Abilities' },
@@ -332,6 +340,7 @@ export class InventoryDisplay {
       this.stackCurrentY += (this.stackTargetY - this.stackCurrentY) * Math.min(1, STACK_LERP_SPEED * dt)
       this.stack.position.y = this.stackCurrentY
     }
+    this.applyCameraClearance()
     if (this.focusFrame) {
       this.focusTime += dt
       const pulse = 1 + Math.sin(this.focusTime * 4) * 0.05
@@ -722,19 +731,64 @@ export class InventoryDisplay {
           const mat = obj.material as THREE.MeshStandardMaterial
           mat.emissive.set(sel ? ring.color : 0x000000)
           mat.emissiveIntensity = sel ? 0.4 : 0
-          mat.transparent = !activeTier
-          mat.opacity = activeTier ? 1 : 0.35
+          mat.transparent = true
+          obj.userData.baseOpacity = activeTier ? 1 : 0.35
         } else if (obj instanceof THREE.Sprite) {
           const blocked = ring.slots[i]?.blockedReason
-          obj.material.opacity = (activeTier ? 1 : 0.3) * (blocked ? 0.5 : 1)
+          obj.userData.baseOpacity = (activeTier ? 1 : 0.3) * (blocked ? 0.5 : 1)
         }
+        obj.userData.selected = sel
       })
-      for (const l of ring.labels) l.material.opacity = activeTier ? 1 : 0.3
+      for (const l of ring.labels) l.userData.baseOpacity = activeTier ? 1 : 0.3
     })
+    this.applyCameraClearance()
     const active = this.rings[this.activeRing]
     if (this.focusFrame && active) this.focusFrame.material.color.set(active.color)
     this.updateInfo()
   }
+
+  /**
+   * Fade out slots (and their badges) that sit between the camera and the
+   * player or come too close to the lens, so nothing from the back of the ring
+   * eclipses the view. The highlighted slot sits in front of the player — on
+   * the far side from the camera — so it is never affected.
+   */
+  private applyCameraClearance(): void {
+    if (!this.root) return
+    const cam = this.cameraManager.getCamera()
+    const camPos = cam.getWorldPosition(this.tmpCam)
+    const center = this.tmpCenter.copy(this.root.position)
+    center.y += FOCUS_Y
+    const playerDist = camPos.distanceTo(center)
+    const fade = (obj: THREE.Object3D): void => {
+      const base = (obj.userData.baseOpacity as number | undefined) ?? 1
+      let vis = 1
+      if (!obj.userData.selected) {
+        const d = obj.getWorldPosition(this.tmpObj).distanceTo(camPos)
+        // Too close to the lens
+        vis = THREE.MathUtils.smoothstep(d, CAMERA_HIDE_DIST, CAMERA_CLEAR_DIST)
+        // On the camera's side of the player: fade by how far in front of the player it is
+        const ahead = (playerDist - d) / RING_RADIUS
+        if (ahead > 0) vis = Math.min(vis, 1 - THREE.MathUtils.smoothstep(ahead, 0.15, 0.6))
+      }
+      const mat = (obj as THREE.Mesh | THREE.Sprite).material as THREE.Material | undefined
+      if (mat) mat.opacity = base * vis
+      obj.visible = vis > 0.02
+    }
+    for (const ring of this.rings) {
+      ring.objects.forEach(fade)
+      // Badges follow their slot: badge i belongs to the slot at the same angle — match by proximity.
+      for (const l of ring.labels) {
+        const owner = ring.objects.find(o => Math.abs(o.position.x - l.position.x) < 1e-3 && Math.abs(o.position.z - l.position.z) < 1e-3)
+        l.userData.selected = owner?.userData.selected ?? false
+        fade(l)
+      }
+    }
+  }
+
+  private tmpCam = new THREE.Vector3()
+  private tmpCenter = new THREE.Vector3()
+  private tmpObj = new THREE.Vector3()
 
   private updateInfo(): void {
     const ring = this.rings[this.activeRing]

@@ -37,6 +37,53 @@ const AREA_MUSIC_SRC: Record<AreaId, string> = {
 /** Normal playback volume (dB) for area music — kept lower than SFX/battle. */
 const AREA_MUSIC_DB = -14
 
+/** Battle-end and stats jingles (synthesised — no audio files). */
+export type JingleId = 'victory' | 'defeat' | 'escape' | 'stats'
+
+/** [startOffsetSec, note, durationSec] */
+type NoteEvent = [number, string, number]
+interface JingleScore {
+  lead: NoteEvent[]
+  bass?: NoteEvent[]
+  /** Chords: [startOffsetSec, notes, durationSec] */
+  pad?: Array<[number, string[], number]>
+  leadType: 'square' | 'triangle' | 'sine' | 'sawtooth'
+  /** Rising noise whoosh (escape). */
+  whoosh?: boolean
+  leadDb: number
+  length: number
+}
+
+const JINGLES: Record<JingleId, JingleScore> = {
+  // Bright major fanfare: C–E–G–C(hold), A–B–C(final chord)
+  victory: {
+    leadType: 'square', leadDb: -20, length: 2.6,
+    lead: [[0, 'C5', 0.12], [0.13, 'E5', 0.12], [0.26, 'G5', 0.12], [0.39, 'C6', 0.5],
+           [0.95, 'A5', 0.12], [1.08, 'B5', 0.12], [1.21, 'C6', 1.2]],
+    bass: [[0, 'C3', 0.35], [0.39, 'G2', 0.5], [0.95, 'F2', 0.25], [1.21, 'C3', 1.2]],
+    pad: [[1.21, ['C4', 'E4', 'G4'], 1.2]],
+  },
+  // Slow chromatic descent into A minor
+  defeat: {
+    leadType: 'triangle', leadDb: -14, length: 3.4,
+    lead: [[0, 'E4', 0.45], [0.5, 'D#4', 0.45], [1.0, 'D4', 0.45], [1.5, 'C#4', 1.4]],
+    bass: [[0, 'A2', 1.4], [1.5, 'A1', 1.6]],
+    pad: [[1.5, ['A2', 'C3', 'E3'], 1.6]],
+  },
+  // Quick rising arpeggio + whoosh — "got away"
+  escape: {
+    leadType: 'triangle', leadDb: -16, length: 1.2, whoosh: true,
+    lead: [[0, 'G4', 0.08], [0.07, 'B4', 0.08], [0.14, 'D5', 0.08], [0.21, 'G5', 0.08], [0.3, 'D6', 0.25]],
+    bass: [[0, 'G2', 0.3]],
+  },
+  // Sparkling bell run for stat updates (EXP / level)
+  stats: {
+    leadType: 'sine', leadDb: -14, length: 1.1,
+    lead: [[0, 'E6', 0.1], [0.08, 'G#6', 0.1], [0.16, 'B6', 0.1], [0.24, 'E7', 0.35]],
+    pad: [[0.24, ['E5', 'G#5', 'B5'], 0.6]],
+  },
+}
+
 export class SoundSystem {
   // ─── Area (zone) background music ────────────────────────────────────────
   // Signal chain:  Player (loop) → Volume → Destination
@@ -100,6 +147,10 @@ export class SoundSystem {
   private battleKickSeq: Tone.Sequence<1 | null> | null = null
   private battleSnareSeq: Tone.Sequence<1 | null> | null = null
   private battleHihatSeq: Tone.Sequence<1 | null> | null = null
+
+  /** performance.now() when the last scheduled jingle finishes. */
+  private jingleEndsAt = 0
+  private areaResumeToken = 0
 
   private isBattlePlaying = false
   private battleStarting = false
@@ -172,6 +223,7 @@ export class SoundSystem {
    */
   pauseAreaMusic(fadeDuration = 1): void {
     this.areaIsPaused = true
+    this.areaResumeToken++ // cancel any pending post-jingle resume
     if (!this.isAreaMusicPlaying || !this.areaVolume) return
     this.areaVolume.volume.rampTo(-60, fadeDuration)
   }
@@ -184,6 +236,20 @@ export class SoundSystem {
     this.areaIsPaused = false
     if (!this.isAreaMusicPlaying || !this.areaVolume) return
     this.areaVolume.volume.rampTo(AREA_MUSIC_DB, fadeDuration)
+  }
+
+  /**
+   * Resume the area music once every playing jingle has finished
+   * (battle end → victory/escape tune → field tune). Cancelled if a new
+   * battle pauses the area music in the meantime.
+   */
+  resumeAreaMusicAfterJingle(fadeDuration = 1.5): void {
+    const token = ++this.areaResumeToken
+    const waitMs = Math.max(0, this.jingleEndsAt - performance.now())
+    window.setTimeout(() => {
+      if (token !== this.areaResumeToken) return
+      this.resumeAreaMusic(fadeDuration)
+    }, waitMs)
   }
 
   /**
@@ -528,6 +594,84 @@ export class SoundSystem {
       try { hihat?.dispose() } catch { /* */ }; try { hihatF?.dispose() } catch { /* */ }; try { hihatV?.dispose() } catch { /* */ }
       try { masterVol?.dispose() } catch { /* */ }
     }, delay)
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Public API — Jingles (battle end, stats)
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Stop the battle loop quickly and play the outcome tune in its place.
+   * Area music stays silent; call resumeAreaMusicAfterJingle() to bring it back.
+   */
+  endBattleMusic(outcome: 'victory' | 'defeat' | 'escape'): void {
+    this.stopBattleTheme_01(0.25)
+    this.playJingle(outcome)
+  }
+
+  /**
+   * Play a one-shot jingle. Scheduled on the AudioContext clock (not the
+   * Transport, which the battle loop stops). Returns its length in seconds.
+   */
+  playJingle(id: JingleId): number {
+    const T = _Tone
+    const score = JINGLES[id]
+    if (!T) return 0
+    try {
+      const start = T.now() + 0.05
+      const out = new T.Volume(-4).toDestination()
+      const nodes: Array<{ dispose(): unknown }> = [out]
+
+      const leadVol = new T.Volume(score.leadDb).connect(out)
+      const lead = new T.PolySynth(T.Synth, {
+        oscillator: { type: score.leadType },
+        envelope: { attack: 0.005, decay: 0.12, sustain: 0.35, release: 0.25 },
+      }).connect(leadVol)
+      nodes.push(leadVol, lead)
+      for (const [t, note, d] of score.lead) lead.triggerAttackRelease(note, d, start + t)
+
+      if (score.bass) {
+        const bassVol = new T.Volume(-12).connect(out)
+        const bass = new T.Synth({
+          oscillator: { type: 'triangle' },
+          envelope: { attack: 0.01, decay: 0.2, sustain: 0.5, release: 0.3 },
+        }).connect(bassVol)
+        nodes.push(bassVol, bass)
+        for (const [t, note, d] of score.bass) bass.triggerAttackRelease(note, d, start + t)
+      }
+
+      if (score.pad) {
+        const padVol = new T.Volume(-20).connect(out)
+        const pad = new T.PolySynth(T.Synth, {
+          oscillator: { type: 'sine' },
+          envelope: { attack: 0.08, decay: 0.3, sustain: 0.6, release: 0.6 },
+        }).connect(padVol)
+        nodes.push(padVol, pad)
+        for (const [t, notes, d] of score.pad) pad.triggerAttackRelease(notes, d, start + t)
+      }
+
+      if (score.whoosh) {
+        const filter = new T.Filter({ type: 'bandpass', frequency: 400, Q: 1.2 }).connect(out)
+        const noiseVol = new T.Volume(-22).connect(filter)
+        const noise = new T.NoiseSynth({
+          noise: { type: 'pink' },
+          envelope: { attack: 0.08, decay: 0.3, sustain: 0, release: 0.2 },
+        }).connect(noiseVol)
+        filter.frequency.setValueAtTime(400, start)
+        filter.frequency.exponentialRampToValueAtTime(4000, start + 0.45)
+        noise.triggerAttackRelease(0.45, start)
+        nodes.push(filter, noiseVol, noise)
+      }
+
+      const lengthMs = score.length * 1000
+      this.jingleEndsAt = Math.max(this.jingleEndsAt, performance.now() + lengthMs)
+      window.setTimeout(() => {
+        for (const n of nodes.reverse()) { try { n.dispose() } catch { /* */ } }
+      }, lengthMs + 800)
+      return score.length
+    } catch {
+      return 0 // AudioContext not ready
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────

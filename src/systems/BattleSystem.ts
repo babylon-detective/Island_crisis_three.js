@@ -1490,19 +1490,31 @@ export class BattleSystem {
     this.playerController?.clearForcedFacingTarget()
     this.hideBattleOverlay()
     console.log(`⚔️ Battle end: npc=${resolvedNpcId ?? 'none'}, applyCooldown=${applyCooldown}, cameraModeBeforeExit=${this.cameraManager?.getCurrentMode() ?? 'none'}`)
-    this.soundSystem?.stopBattleTheme_01()
-    this.soundSystem?.resumeAreaMusic(1.5)
+    // Victory / defeat already swapped the battle loop for their tune; any other
+    // exit (escape, talked down, forced end) gets the escape tune.
+    if (!this.endTunePlayed) this.soundSystem?.endBattleMusic('escape')
+    this.endTunePlayed = false
+    this.soundSystem?.resumeAreaMusicAfterJingle(1.5)
     this.cameraManager?.exitBattleMode()
   }
 
+  /** True once the victory / defeat tune replaced the battle loop this battle. */
+  private endTunePlayed = false
+
   private startVictoryEvent(): void {
     if (this.victoryActive || !this.scene || !this.playerController || !this.cameraManager) {
+      if (!this.victoryActive && !this.endTunePlayed) {
+        this.soundSystem?.endBattleMusic('victory')
+        this.endTunePlayed = true
+      }
       this.leaveBattle(true)
       return
     }
 
     this.victoryActive = true
     this.hideBattleOverlay()
+    this.soundSystem?.endBattleMusic('victory')
+    this.endTunePlayed = true
 
     // Victory Pose shot — heroic framing on the player while the title banner shows.
     if (this.cameraManager.isInBattleMode()) {
@@ -1581,6 +1593,8 @@ export class BattleSystem {
         this.experience -= this.victoryParams.expForNextLevel
         this.playerLevel++
       }
+      // Stats updated — quick sparkle tune before returning to the field tune.
+      this.soundSystem?.playJingle('stats')
       this.victoryTimer = window.setTimeout(() => this.finishVictoryEvent(), 1400)
     }
     requestAnimationFrame(countExperience)
@@ -2262,6 +2276,8 @@ export class BattleSystem {
     if (this.gameOverActive || !this.cameraManager || !this.playerController) return
     this.gameOverActive = true
     this.hideBattleOverlay()
+    this.soundSystem?.endBattleMusic('defeat')
+    this.endTunePlayed = true
     this.attackSequencePlaying = false
     if (this.hpAnimHandle !== null) { cancelAnimationFrame(this.hpAnimHandle); this.hpAnimHandle = null }
 
