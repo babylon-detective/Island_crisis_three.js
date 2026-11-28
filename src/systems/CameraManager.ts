@@ -158,6 +158,14 @@ export class CameraManager {
   private priorMode: InternalCameraMode = 'thirdperson'
   private dialogueTargetPos: THREE.Vector3 = new THREE.Vector3()
   private dialogueTargetLookAt: THREE.Vector3 = new THREE.Vector3()
+  /** Where the dialogue camera currently looks (tween start for NPC-to-NPC sweeps). */
+  private dialogueLookAtCurrent: THREE.Vector3 = new THREE.Vector3()
+  /** Active NPC-to-NPC sweep (cluster ◀▶ during dialogue). */
+  private dialogueSweep: {
+    fromPos: THREE.Vector3; fromLookAt: THREE.Vector3; elapsed: number; duration: number
+  } | null = null
+  /** Seconds for the dialogue target-change sweep (debug-tunable). */
+  public dialogueSweepDuration = 0.5
 
   /** Tunable dialogue camera parameters (exposed via Debug GUI). */
   public dialogueCameraParams = {
@@ -620,7 +628,8 @@ export class CameraManager {
     } else if (this.currentMode === 'thirdperson') {
       this.updateThirdPersonCamera(deltaTime)
     } else if (this.currentMode === 'dialogue') {
-      // Static — position set during enterDialogueMode
+      // Static — position set during enterDialogueMode; animated only while sweeping to another NPC
+      this.updateDialogueSweep(deltaTime)
     } else if (this.currentMode === 'battle') {
       // Battle camera controller drives the camera
       this.battleCameraController.update(deltaTime)
@@ -975,6 +984,8 @@ export class CameraManager {
         this.dialogueCamera.updateProjectionMatrix()
         this.dialogueCamera.position.copy(this.dialogueTargetPos)
         this.dialogueCamera.lookAt(this.dialogueTargetLookAt)
+        this.dialogueLookAtCurrent.copy(this.dialogueTargetLookAt)
+        this.dialogueSweep = null
         this.switchCamera('dialogue', true)
         console.log(`📷 Dialogue camera activated: prior=${this.priorMode}, current=${this.currentMode}`)
       },
@@ -1024,8 +1035,32 @@ export class CameraManager {
 
     this.dialogueCamera.fov = fov
     this.dialogueCamera.updateProjectionMatrix()
-    this.dialogueCamera.position.copy(this.dialogueTargetPos)
-    this.dialogueCamera.lookAt(this.dialogueTargetLookAt)
+    // Sweep from the current framing to the new NPC so the change of speaker reads clearly.
+    this.dialogueSweep = {
+      fromPos: this.dialogueCamera.position.clone(),
+      fromLookAt: this.dialogueLookAtCurrent.clone(),
+      elapsed: 0,
+      duration: Math.max(0.01, this.dialogueSweepDuration),
+    }
+  }
+
+  /** Advance the NPC-to-NPC dialogue sweep: eased, with a slight rise + pull-back mid-way. */
+  private updateDialogueSweep(deltaTime: number): void {
+    const sw = this.dialogueSweep
+    if (!sw) return
+    sw.elapsed += deltaTime
+    const t = Math.min(1, sw.elapsed / sw.duration)
+    const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+    const lift = Math.sin(t * Math.PI)
+    const pos = new THREE.Vector3().lerpVectors(sw.fromPos, this.dialogueTargetPos, e)
+    this.dialogueLookAtCurrent.lerpVectors(sw.fromLookAt, this.dialogueTargetLookAt, e)
+    // Pull back from the look target and rise a little at the middle of the sweep.
+    const back = pos.clone().sub(this.dialogueLookAtCurrent)
+    if (back.lengthSq() > 1e-6) pos.addScaledVector(back.normalize(), lift * 0.6)
+    pos.y += lift * 0.25
+    this.dialogueCamera.position.copy(pos)
+    this.dialogueCamera.lookAt(this.dialogueLookAtCurrent)
+    if (t >= 1) this.dialogueSweep = null
   }
 
   // ============================================================================

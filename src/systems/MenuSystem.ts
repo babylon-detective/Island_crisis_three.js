@@ -79,7 +79,6 @@ export class MenuSystem {
   private cardTrack: HTMLDivElement | null = null
   private cardTitleEl: HTMLSpanElement | null = null
   private dotsEl: HTMLDivElement | null = null
-  private hintEl: HTMLDivElement | null = null
   private inputMode: MenuInputMode = 'keyboard'
 
   // Card carousel
@@ -152,7 +151,6 @@ export class MenuSystem {
 
   public setInputMode(mode: MenuInputMode): void {
     this.inputMode = mode
-    this.renderHint()
   }
 
   // ── Input API (keyboard handled internally; gamepad routed from main) ────
@@ -319,7 +317,7 @@ export class MenuSystem {
         build: (s) => [
           this.statRow('⚔', 'ATK', `${s.attack}`),
           this.statRow('⬡', 'DEF', `${s.defense}`),
-          this.statRow('⚡', 'SPD', `${s.speed}`),
+          this.statRow('➤', 'SPD', `${s.speed}`),
           this.statRow('✦', 'LCK', `${s.luck}`),
         ].join(''),
       },
@@ -541,15 +539,7 @@ export class MenuSystem {
       'text-align:center;color:#b9d0d8;font-size:14px;letter-spacing:2px;' +
       'padding:4px 0 20px;font-variant-numeric:tabular-nums;'
     this.timerEl.textContent = this.formatPlaytime()
-    this.timerEl.style.paddingBottom = '4px'
     cardPanel.appendChild(this.timerEl)
-
-    // ── Control hint (input-mode aware) ─────────────────────────────────────
-    this.hintEl = document.createElement('div')
-    this.hintEl.style.cssText =
-      'text-align:center;color:#7f8a9a;font-size:11px;letter-spacing:1px;padding:0 8px 16px;'
-    cardPanel.appendChild(this.hintEl)
-    this.renderHint()
     // Timer is updated each frame via update(deltaTime) — no setInterval needed.
 
     root.appendChild(cardPanel)
@@ -591,7 +581,6 @@ export class MenuSystem {
       this.boundMenuKeyDown = null
     }
     this.timerEl = null
-    this.hintEl = null
     if (!this.panelRoot) return
     const root = this.panelRoot
     this.panelRoot = null
@@ -613,14 +602,6 @@ export class MenuSystem {
     this.currentCardIndex = ((this.currentCardIndex + delta) % n + n) % n
     this.soundSystem?.playUISfx('click')
     this.applyCardState()
-  }
-
-  private renderHint(): void {
-    if (!this.hintEl) return
-    this.hintEl.textContent =
-      this.inputMode === 'gamepad' ? '◀▶ cards · ▲▼ rows · Ⓐ select · Ⓨ close'
-      : this.inputMode === 'touch' ? 'swipe cards · tap rows · ≡ close'
-      : 'A/D cards · W/S rows · K select · I close'
   }
 
   /** Sync track position, title label, and dot indicators to currentCardIndex. */

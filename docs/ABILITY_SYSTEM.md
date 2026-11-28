@@ -509,3 +509,50 @@ fieldInteractables.all()
 `initial`, `states` (with `build` and an optional `collider`) and `reactions`
 keyed by verb id. Existing verbs pick up the new puzzle with no changes to the
 ability code. This is the core benefit of the vocabulary design.
+
+---
+
+## Cast choreography & VFX
+
+Source: `src/systems/vfx/`, shaders in `src/shaders/vfx/`.
+
+Raw GLSL `ShaderMaterial`s (the renderer is `WebGLRenderer`; TSL would need a
+`WebGPURenderer` migration). All archetypes are additive and share the uniforms
+`uTime`, `uProgress` (0→1 over life), `uIntensity`, `uColor`, `uColor2`.
+`vfx-common.glsl` (noise/fbm/envelope helpers) is prepended to every fragment.
+
+| Archetype | Geometry | Used for |
+|---|---|---|
+| `chargeAura` | open cylinder, rising streaks | "concentrating" before release |
+| `projectile` | camera-facing orb + trail on an arc | single-target spells, ranged weapon tracer |
+| `impactBurst` | expanding fresnel shell + flash | hits |
+| `areaRing` | ground shockwave decal | multi-target / area verbs |
+| `healSparkle` | spiralling point particles | healing, items, self buffs |
+| `beam` | stretched energy cylinder | drain, halt, sleep, mind-read |
+| `targetMarker` | persistent dashed ground ring | selected battle enemy |
+
+`AbilityVFXTable` derives a recipe (delivery + impact + element colours) for
+every ability from its battle/field expression; `OVERRIDES` give signature
+looks to individual verbs.
+
+`AbilityCastPresenter` is the one choreography for both loops — the caster
+stays in place:
+
+```
+spell_enter + chargeAura → spell_idle → spell_shoot (release VFX) → impact (resolve) → spell_exit → idle
+```
+
+* **Battle:** non-physical abilities use it, then the enemy acts immediately.
+  Physical abilities (`damage` with `physical: true`) dash to the target like
+  ATK. A ranged weapon makes ATK use `presentShot` (pistol_aim → pistol_shoot).
+  Items use `presentItemUse` (interact + sparkles; the item is consumed at the
+  "use" beat).
+* **Field:** `AbilityRuntime.castFieldPresented` previews the target
+  (`AbilitySystem.previewFieldTarget`), faces it, locks movement, plays the same
+  cast, and calls `castInField()` at the impact beat. Casts that would fail
+  resolve immediately so the failure toast shows at once.
+
+Beats run on the game-loop clock (pause freezes them). `skip()` fires every
+remaining beat (battle rapid-tap skip) so damage is never lost. Timings,
+VFX intensity, battle death hold and a "Preview at nearest NPC" button are in
+the debug editor: Abilities ✨ → Cast & VFX.

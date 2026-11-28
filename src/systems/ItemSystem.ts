@@ -66,10 +66,17 @@ export interface ConsumableData {
   usableIn: 'battle' | 'navigation' | 'any'
 }
 
+export type EquipSlot = 'Weapon' | 'Armor' | 'Accessory'
+
 export interface EquipmentData {
-  slot: 'Weapon' | 'Armor' | 'Accessory'
+  slot: EquipSlot
   statMods: Partial<Record<'attack' | 'defense' | 'speed' | 'magic', number>>
   elementAffinity?: string
+  /**
+   * Weapons only. 'melee' (default): ATK dashes to the target.
+   * 'ranged': ATK is fired from the player's spot (pistol_shoot + tracer).
+   */
+  range?: 'melee' | 'ranged'
 }
 
 export interface KeyItemData {
@@ -184,7 +191,16 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       shape: 'cone', color: 0xaaaacc, stackable: false, maxStack: 1,
       rarity: 'uncommon', sellValue: 80,
     },
-    equipment: { slot: 'Weapon', statMods: { attack: 5 } },
+    equipment: { slot: 'Weapon', statMods: { attack: 5 }, range: 'melee' },
+  },
+  {
+    base: {
+      id: 'slingshot', name: 'Slingshot', category: 'equipment',
+      description: 'Fires pebbles from a distance.', icon: '🏹',
+      shape: 'tetrahedron', color: 0xc9a46b, stackable: false, maxStack: 1,
+      rarity: 'common', sellValue: 40,
+    },
+    equipment: { slot: 'Weapon', statMods: { attack: 3 }, range: 'ranged' },
   },
   {
     base: {
@@ -217,6 +233,8 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
 
 // ─── ItemSystem class ────────────────────────────────────────────────────────
 
+const EQUIP_STORAGE_KEY = 'island-crisis.equipped_v1'
+
 export class ItemSystem {
   private inventory: InventorySlot[] = []
 
@@ -230,8 +248,59 @@ export class ItemSystem {
 
   private onChangeCallbacks: Array<() => void> = []
 
+  /** Equipped item id per slot (persisted). Only counts while the item is owned. */
+  private equipped: Partial<Record<EquipSlot, string>> = {}
+
   constructor() {
     for (const reg of DEFAULT_ITEM_CATALOGUE) this.registerItem(reg)
+    try {
+      const raw = localStorage.getItem(EQUIP_STORAGE_KEY)
+      if (raw) this.equipped = JSON.parse(raw) ?? {}
+    } catch {
+      this.equipped = {}
+    }
+  }
+
+  // ── Equipment ─────────────────────────────────────────────────────────────
+
+  /** Equip an owned equipment item into its slot. Equipping the current item unequips it. */
+  toggleEquip(itemId: string): boolean {
+    const data = this.equipmentData[itemId]
+    if (!data || !this.hasItem(itemId)) return false
+    if (this.equipped[data.slot] === itemId) delete this.equipped[data.slot]
+    else this.equipped[data.slot] = itemId
+    this.saveEquipped()
+    this.notifyChange()
+    return true
+  }
+
+  /** The equipped item in `slot`, if still owned. */
+  getEquipped(slot: EquipSlot): { def: ItemDefinition; data: EquipmentData } | null {
+    const id = this.equipped[slot]
+    if (!id || !this.hasItem(id)) return null
+    const def = this.catalogue[id]
+    const data = this.equipmentData[id]
+    return def && data ? { def, data } : null
+  }
+
+  isEquipped(itemId: string): boolean {
+    const data = this.equipmentData[itemId]
+    return !!data && this.equipped[data.slot] === itemId && this.hasItem(itemId)
+  }
+
+  /** Owned items that fit `slot`. */
+  getOwnedEquipment(slot: EquipSlot): ItemDefinition[] {
+    return this.inventory
+      .filter(s => this.equipmentData[s.item.id]?.slot === slot)
+      .map(s => s.item)
+  }
+
+  private saveEquipped(): void {
+    try {
+      localStorage.setItem(EQUIP_STORAGE_KEY, JSON.stringify(this.equipped))
+    } catch {
+      // storage unavailable — non-fatal
+    }
   }
 
   // ── Catalogue management ──────────────────────────────────────────────────
@@ -332,6 +401,15 @@ export class ItemSystem {
    * Use an item. Returns the item's effects array (caller applies them),
    * or null if the item can't be used in the given mode.
    */
+  /** True when the item is owned and usable in `mode` (does not consume it). */
+  canUse(itemId: string, mode: 'battle' | 'navigation'): boolean {
+    const slot = this.findSlot(itemId)
+    if (!slot) return false
+    const def = slot.item
+    if (!def.effects || def.effects.length === 0) return false
+    return def.usableIn === 'any' || def.usableIn === mode
+  }
+
   useItem(itemId: string, mode: 'battle' | 'navigation'): ItemEffect[] | null {
     const slot = this.findSlot(itemId)
     if (!slot) return null

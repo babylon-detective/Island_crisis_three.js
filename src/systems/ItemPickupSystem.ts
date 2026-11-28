@@ -66,7 +66,6 @@ export class ItemPickupSystem {
   private overlayRoot: HTMLDivElement
   private touchPrompt: HTMLDivElement
   private showcaseTitle: HTMLDivElement
-  private showcaseHint: HTMLDivElement
 
   private boundKeyDown = (e: KeyboardEvent) => this.handleKey(e)
 
@@ -105,11 +104,6 @@ export class ItemPickupSystem {
       'text-shadow:0 2px 18px rgba(0,0,0,0.95);'
     this.overlayRoot.appendChild(this.showcaseTitle)
 
-    this.showcaseHint = document.createElement('div')
-    this.showcaseHint.style.cssText =
-      'position:absolute;left:0;right:0;top:calc(50% + 120px);text-align:center;display:none;' +
-      'color:#eefcff;font-size:14px;letter-spacing:2px;text-shadow:0 2px 12px rgba(0,0,0,0.95);'
-    this.overlayRoot.appendChild(this.showcaseHint)
 
     // Tap/click anywhere dismisses the showcase (enabled only during showcase).
     const onOverlayTap = (e: Event) => {
@@ -259,8 +253,6 @@ export class ItemPickupSystem {
 
     this.showcaseTitle.textContent = this.formatTitle(this.pickedItem, this.pickedQty)
     this.showcaseTitle.style.display = 'block'
-    this.showcaseHint.textContent = this.getConfirmHint()
-    this.showcaseHint.style.display = 'block'
     this.overlayRoot.style.pointerEvents = 'auto'
     this.soundSystem?.playUISfx('menuOpen')
     this.setState('showcase')
@@ -272,7 +264,6 @@ export class ItemPickupSystem {
     this.disposeSprite(this.titleSprite)
     this.titleSprite = null
     this.showcaseTitle.style.display = 'none'
-    this.showcaseHint.style.display = 'none'
     this.overlayRoot.style.pointerEvents = 'none'
     this.pickedItem = null
     this.pickedQty = 0
@@ -316,14 +307,6 @@ export class ItemPickupSystem {
 
   private formatTitle(def: ItemDefinition, qty: number): string {
     return qty > 1 ? `${def.name} x${qty}` : def.name
-  }
-
-  private getConfirmHint(): string {
-    switch (this.inputMode) {
-      case 'touch': return '[Tap to continue]'
-      case 'gamepad': return '[Press A to continue]'
-      default: return '[Press K to continue]'
-    }
   }
 
   private makeTextSprite(text: string, opts: { font: string; color: string; height: number }): THREE.Sprite {

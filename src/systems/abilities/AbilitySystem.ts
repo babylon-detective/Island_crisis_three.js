@@ -564,6 +564,39 @@ export class AbilitySystem {
     return this.finish(id, 'field', result)
   }
 
+  /**
+   * Where a field cast of `id` would land, without casting it — used by the cast
+   * presenter to aim the animation / VFX. Returns null when the cast would fail
+   * outright (blocked, no target), so the caller can resolve it immediately.
+   * `self: true` means the effect lands on the caster.
+   */
+  previewFieldTarget(id: string): { self: boolean; area: boolean; points: THREE.Vector3[] } | null {
+    const def = this.defs.get(id)
+    if (!def?.field || !this.services || !this.field) return null
+    if (this.checkUsable(id, 'field')) return null
+    const svc = this.services
+    const pos = svc.getPlayerPosition()
+    const expr = def.field
+    if (svc.isSwimming() && !['cure', 'ply', 'wish', 'cure-poison', 'restore', 'revive', 'reveal', 'retreat'].includes(id)) return null
+    switch (expr.target) {
+      case 'interactable': {
+        if ((def.field.handler ?? def.id) === 'carry' && this.field.getCarried()) return { self: true, area: false, points: [] }
+        const t = this.field.findTarget(def.id, pos, svc.getPlayerFacing(), expr.range)
+        return t ? { self: false, area: false, points: [t.root.position.clone().add(new THREE.Vector3(0, 0.8, 0))] } : null
+      }
+      case 'area': {
+        const ts = this.field.findInRadius(def.id, pos, expr.range)
+        return ts.length ? { self: false, area: true, points: ts.map(t => t.root.position.clone().add(new THREE.Vector3(0, 1.0, 0))) } : null
+      }
+      case 'npc': {
+        const npc = svc.findNearestNPC(expr.range)
+        return npc ? { self: false, area: false, points: [npc.position.clone().add(new THREE.Vector3(0, 1.2, 0))] } : null
+      }
+      case 'self':
+        return { self: true, area: false, points: [] }
+    }
+  }
+
   private runFieldExpression(def: AbilityDefinition, handler: string): AbilityResult {
     const svc = this.services!
     const field = this.field!

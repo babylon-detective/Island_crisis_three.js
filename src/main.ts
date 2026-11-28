@@ -35,7 +35,10 @@ import { DistanceLODSystem, DistanceTier } from './systems/DistanceLODSystem'
 import { DialogueManager } from './systems/DialogueSystem'
 import { BattleSystem } from './systems/BattleSystem'
 import { AbilityRuntime } from './systems/abilities/AbilityRuntime'
+import { VFXSystem } from './systems/vfx/VFXSystem'
+import { AbilityCastPresenter } from './systems/vfx/AbilityCastPresenter'
 import { createAbilitiesMenuCard } from './systems/abilities/AbilityMenuCard'
+import { createLoadoutMenuCard } from './systems/LoadoutMenuCard'
 import { BattleAnimSync, registerDefaultSyncPoints } from './systems/BattleAnimSync'
 import { MenuSystem, type PlayerMenuStats } from './systems/MenuSystem'
 import { ItemSystem } from './systems/ItemSystem'
@@ -956,6 +959,9 @@ class IntegratedThreeJSApp {
   /** Ability system composition root (combat / field / shared). See docs/ABILITY_SYSTEM.md. */
   private abilityRuntime: AbilityRuntime | null = null
   private battleAnimSync: BattleAnimSync | null = null
+  /** GLSL ability VFX + the cast choreography shared by battle and field. */
+  private vfxSystem: VFXSystem | null = null
+  private castPresenter: AbilityCastPresenter | null = null
   private menuSystem: MenuSystem | null = null
   private itemSystem: ItemSystem = new ItemSystem()
   /** Story/quest flags + player level — gates spawn-point conditions. */
@@ -983,12 +989,14 @@ class IntegratedThreeJSApp {
     escape: HTMLButtonElement | null
     start: HTMLButtonElement | null
     menu: HTMLButtonElement | null
+    quick: HTMLButtonElement | null
   } = {
     confirm: null,
     attack: null,
     escape: null,
     start: null,  // IC pause button (upper-left)
     menu: null,   // Menu Event button (upper-right)
+    quick: null,  // ⚡ Quick Menu button (upper-right, below menu)
   }
   
   // Lighting references for dynamic control
@@ -1407,7 +1415,26 @@ class IntegratedThreeJSApp {
       this.abilityRuntime.installWindowHelpers()
       this.abilityRuntime.registerDebugPanel()
       this.inventoryDisplay.setAbilitySource(this.abilityRuntime.createQuickAbilitySource())
+
+      // Ability VFX + cast choreography (spell / shot / item) — one presenter for both loops
+      this.vfxSystem = new VFXSystem(this.scene)
+      this.vfxSystem.setCameraProvider(() => this.cameraManager.getCamera())
+      this.castPresenter = new AbilityCastPresenter({
+        vfx: this.vfxSystem,
+        anim: this.characterAnimationSystem,
+        setPlayerAnimLocked: locked => this.playerAnimStateMachine?.setEnabled(!locked),
+      })
+      this.battleSystem.setCastPresenter(this.castPresenter, this.vfxSystem)
+      this.abilityRuntime.setCastPresenter(this.castPresenter, this.vfxSystem)
+      ;(window as any).vfx = this.vfxSystem
+      ;(window as any).castPresenter = this.castPresenter
       this.menuSystem.addCard(createAbilitiesMenuCard(this.abilityRuntime.abilities), 2)
+      // LOADOUT — choose Quick Menu (field) / battle ring contents and the equipped weapon
+      this.menuSystem.addCard(createLoadoutMenuCard({
+        inventory: this.inventoryDisplay,
+        items: this.itemSystem,
+        playSfx: id => this.soundSystem?.playUISfx(id),
+      }), 3)
       this.menuSystem.setInputMode(this.activeInputMode)
       // Universal confirm/fight must not leak into the world while a menu owns input.
       this.playerController.setContextInputBlocker(() =>
@@ -1421,6 +1448,7 @@ class IntegratedThreeJSApp {
       this.itemSystem.addItem('ether', 1)
       this.itemSystem.addItem('antidote', 2)
       this.itemSystem.addItem('iron_sword', 1)
+      this.itemSystem.addItem('slingshot', 1)
       this.itemSystem.addItem('old_key', 1)
 
       // Item placement: loot tables + spawn points are data, never hardcoded to an object/location.
@@ -2313,12 +2341,13 @@ class IntegratedThreeJSApp {
     })
     this.mobileButtons.menu = menuBtn
 
-    // Quick-menu button 🎒 (upper-right, below menu) — Items + Abilities ring; tap again to close
+    // Quick Menu button ⚡ (upper-right, below menu) — Items + Abilities ring; tap again to close (field only)
     const existingInvBtn = document.getElementById('mobile-inventory-btn')
     if (existingInvBtn) existingInvBtn.remove()
     const invBtn = document.createElement('button')
     invBtn.id = 'mobile-inventory-btn'
-    invBtn.textContent = '🎒'
+    invBtn.textContent = '⚡'
+    invBtn.title = 'Quick Menu'
     invBtn.style.cssText = `
       position: fixed;
       top: ${scaleSize(60)}px;
@@ -2348,6 +2377,7 @@ class IntegratedThreeJSApp {
     }, () => {
       invBtn.style.background = 'rgba(0,0,0,0.35)'
     })
+    this.mobileButtons.quick = invBtn
 
     this.refreshMobileControlState()
   }
@@ -3571,6 +3601,10 @@ void main() {
 
       // Update animation-synced battle sequencer (polls mixer time, fires camera cuts)
       this.battleAnimSync?.update(deltaTime)
+
+      // Cast choreography beats, then GLSL VFX (both frozen by pause — the pause branch returns above)
+      this.castPresenter?.update(deltaTime)
+      this.vfxSystem?.update(deltaTime)
       
       // Update shader material uniforms for all ObjectManager objects
       this.objectManager.getAllObjects().forEach((managedObject) => {
@@ -3715,15 +3749,20 @@ void main() {
   }
 
   /**
-   * J / gamepad X — the quick-menu ring (Items + Abilities tiers). The same
+   * J / gamepad X — the Quick Menu ring (Items + Abilities tiers). The same
    * control opens and closes it; there is no cancel button.
-   * Field → 'navigation' ring · dialogue → 'dialogue' ring (items only) · battle → battle ring.
+   * Field → 'navigation' ring · dialogue → 'dialogue' ring (items only).
+   * Not available in battle: items and abilities come from the ITM / ABL action icons.
    */
   private toggleQuickMenu(source: 'keyboard' | 'gamepad' | 'touch'): boolean {
     const inv = this.inventoryDisplay
     if (!inv || this.pauseManager.getPaused() || this.pauseOverlay.isVisible()) return false
     if (this.menuSystem?.isMenuActive() || this.itemPickupSystem?.isBusy() || this.abilityRuntime?.isPickerOpen()) return false
-    if (this.battleSystem?.isBattleActive()) return this.battleSystem.toggleQuickMenu(source)
+    if (this.abilityRuntime?.isCasting() && !inv.isInventoryActive()) return false
+    if (this.battleSystem?.isBattleActive()) {
+      traceInputCommand({ source, target: 'main', command: 'quick-menu', result: 'blocked', details: { reason: 'battle-active' } })
+      return false
+    }
     traceInputCommand({ source, target: 'main', command: 'quick-menu', result: 'executed' })
     if (inv.isInventoryActive()) inv.close()
     else inv.open(this.dialogueManager?.isDialogueActive() ? 'dialogue' : 'navigation')
@@ -3781,14 +3820,15 @@ void main() {
       return true
     }
 
-    // Quick-menu ring: ◀▶ slots, ▲▼ tiers, A use, X close.
+    // Quick-menu ring: ◀▶ slots, ▲▼ tiers, A use. Field: X closes. Battle: B steps back.
     if (this.inventoryDisplay?.isInventoryActive()) {
       if (input.navigateX !== 0) this.inventoryDisplay.handleNavigateInput(input.navigateX > 0 ? 1 : -1)
       if (input.navigateY !== 0) this.inventoryDisplay.handleTierInput(input.navigateY > 0 ? 1 : -1)
       if (input.confirmPressed) this.inventoryDisplay.handleConfirmInput()
-      if (input.quickMenuPressed) {
-        if (this.battleSystem?.isBattleActive()) this.battleSystem.toggleQuickMenu('gamepad')
-        else this.inventoryDisplay.close()
+      if (this.battleSystem?.isBattleActive()) {
+        if (input.fightPressed) this.battleSystem.handleBackInput('gamepad')
+      } else if (input.quickMenuPressed) {
+        this.inventoryDisplay.close()
       }
       return true
     }
@@ -3802,12 +3842,14 @@ void main() {
       return true
     }
 
-    // Battle: ◀▶ (or ▲▼) action → A → ◀▶ target → A. X opens the ring.
+    // Battle: ◀▶ (or ▲▼) action → A → ◀▶ target → A. B steps back one layer. X / Y do nothing.
     if (this.battleSystem?.isBattleActive()) {
       const dir = input.navigateX || -input.navigateY
       if (dir) consumed = this.battleSystem.handleHorizontalInput(dir > 0 ? 1 : -1, 'gamepad') || consumed
       if (input.confirmPressed) consumed = this.battleSystem.handleConfirmActionButton('gamepad') || consumed
-      if (input.quickMenuPressed) consumed = this.battleSystem.toggleQuickMenu('gamepad') || consumed
+      if (input.fightPressed) consumed = this.battleSystem.handleBackInput('gamepad') || consumed
+      // Swallow X / Y so the field toggles below never fire mid-battle.
+      if (input.quickMenuPressed || input.systemMenuPressed) consumed = true
       return consumed
     }
 
@@ -3846,10 +3888,14 @@ void main() {
       this.mobileButtons.start.title = 'Pause'
     }
 
-    // Menu Event button — always visible on touch devices
+    // Deep Menu ≡ and Quick Menu ⚡ — touch devices, hidden during battle (battle uses its action icons)
+    const inBattle = this.battleSystem?.isBattleActive() ?? false
     if (this.mobileButtons.menu) {
-      this.mobileButtons.menu.style.display = touchUiVisible ? 'flex' : 'none'
-      this.mobileButtons.menu.title = 'Menu'
+      this.mobileButtons.menu.style.display = touchUiVisible && !inBattle ? 'flex' : 'none'
+      this.mobileButtons.menu.title = 'Deep Menu'
+    }
+    if (this.mobileButtons.quick) {
+      this.mobileButtons.quick.style.display = touchUiVisible && !inBattle ? 'flex' : 'none'
     }
 
     // Legacy A/B/ESC buttons are removed; ensure they stay hidden

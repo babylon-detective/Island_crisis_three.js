@@ -21,7 +21,7 @@ export const BATTLE_ACTION_DEFS: Record<BattleActionId, BattleActionDef> = {
   ability: { id: 'ability', acronym: 'ABL', icon: '✨', fullLabel: 'Abilities' },
   guard: { id: 'guard', acronym: 'GRD', icon: '🛡', fullLabel: 'Guard' },
   talk: { id: 'talk', acronym: 'TLK', icon: '💬', fullLabel: 'Talk' },
-  item: { id: 'item', acronym: 'ITM', icon: '🎒', fullLabel: 'Items' },
+  item: { id: 'item', acronym: 'ITM', icon: '🧪', fullLabel: 'Items' },
   escape: { id: 'escape', acronym: 'ESC', icon: '🏃', fullLabel: 'Escape' },
 }
 

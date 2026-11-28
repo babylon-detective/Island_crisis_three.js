@@ -7,8 +7,9 @@
  * highlighted ability's expression in BOTH loops, so the player reads one
  * verb with its battle and field applications side by side.
  *
- * Abilities are chosen for use from the quick-menu ring (J / gamepad X);
- * this card is the reference view.
+ * Abilities are used from the Quick Menu ring (J / gamepad X / ⚡) in the
+ * field and from the ABL action icon in battle; which ones appear there is
+ * chosen on the LOADOUT card. This card is the reference view.
  */
 import type { MenuCard } from '../MenuSystem'
 import type { AbilityDefinition, TaxonomyNode } from './AbilityTypes'

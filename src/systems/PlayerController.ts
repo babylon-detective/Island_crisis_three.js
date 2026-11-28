@@ -163,6 +163,8 @@ export class PlayerController {
   private virtualJumpPressed: boolean = false
   private virtualAttackPressed: boolean = false
   private forcedFacingTarget: THREE.Vector3 | null = null
+  /** True while a field cast animation plays — movement input is ignored. */
+  private castLock = false
   
   // Input handling
   private keyStates: Map<string, boolean> = new Map()
@@ -1113,8 +1115,9 @@ export class PlayerController {
       this.attackConsumedThisPress = false
     }
 
-    // Block movement while dialogue or battle is active
-    if ((this.dialogueManager && this.dialogueManager.isDialogueActive()) ||
+    // Block movement while dialogue or battle is active, or while casting in the field
+    if (this.castLock ||
+        (this.dialogueManager && this.dialogueManager.isDialogueActive()) ||
         (this.battleManager && this.battleManager.isBattleActive())) {
       this.navigationTarget = null
       this.navigationTargetEntity = null
@@ -1941,6 +1944,18 @@ export class PlayerController {
 
   public clearForcedFacingTarget(): void {
     this.forcedFacingTarget = null
+  }
+
+  /** Lock movement (field cast animation). Facing can still be set with faceTowards(). */
+  public setCastLock(locked: boolean): void {
+    this.castLock = locked
+  }
+
+  /** Turn the player mesh to face `point` immediately (XZ only). */
+  public faceTowards(point: THREE.Vector3): void {
+    const dx = point.x - this.mesh.position.x
+    const dz = point.z - this.mesh.position.z
+    if (dx * dx + dz * dz > 0.0001) this.mesh.rotation.y = Math.atan2(dx, dz)
   }
 
   public getConfig(): PlayerConfig {

@@ -1,34 +1,33 @@
 /**
- * InventoryDisplay — the 3-D QUICK MENU around the player (J / gamepad X).
+ * InventoryDisplay — the 3-D QUICK MENU (⚡) around the player.
  *
  * Tiers: one ring per category, stacked vertically.
- *   ITEMS      (lower ring) — every inventory slot.
- *   ABILITIES  (upper ring) — abilities for the current loop:
- *                field mode  → abilities with a field expression,
- *                battle mode → abilities with a battle expression.
+ *   ITEMS      (lower ring)
+ *   ABILITIES  (upper ring)
+ * Contents and order come from the player's loadout (LoadoutConfig), edited in
+ * the Deep Menu: the field loadout for the Quick Menu, the battle loadout for
+ * the battle rings.
  *
- * Controls (no cancel button — every ring ends with a "Close" slot):
- *   ← → / A D      move within the active ring
- *   ↑ ↓ / W S      switch ring (tier)
- *   K / gamepad A  confirm the highlighted slot
- *   J / gamepad X  toggle the quick menu (handled by main.ts)
- *   Touch          ◀ ▶ / ▲ ▼ buttons, Use button, or swipe
+ * Static highlight: one fixed focus frame sits in front of the player. ◀ ▶
+ * spins the active ring so the chosen slot rotates into the frame; ▲ ▼ slides
+ * the whole ring stack vertically so the next tier lands in the frame. The
+ * highlight itself never moves.
  *
- * Navigation mode: keeps the live camera; freezesWorld() tells the game loop
- *   to suspend player/NPC simulation. Field abilities are cast on confirm and
- *   the ring closes on success so the effect is visible.
- * Battle mode: camera cuts to the player; choosing an item or an ability
- *   closes the ring and reports a QuickMenuResult to the caller (BattleSystem).
- * Dialogue mode: items only.
+ * Opened by:
+ *   field     → J / gamepad X / ⚡ (main.ts) — 'navigation' mode
+ *   dialogue  → J during a conversation — items only
+ *   battle    → the ITM / ABL action icons (BattleSystem) — one tier only;
+ *               L / gamepad B / touch B steps back to the action bar.
  */
 
 import * as THREE from 'three'
 import { createItemGeometry } from './ItemSystem'
-import type { ItemSystem, InventorySlot } from './ItemSystem'
+import type { ItemSystem, InventorySlot, ItemEffect } from './ItemSystem'
 import type { CameraManager } from './CameraManager'
 import type { PlayerController } from './PlayerController'
 import type { SoundSystem } from './SoundSystem'
 import type { PlayerStatsSystem } from './PlayerStatsSystem'
+import { getLoadout, type LoadoutContext } from './LoadoutConfig'
 
 type ActiveInputMode = 'touch' | 'gamepad' | 'keyboard' | 'mouse'
 export type QuickMenuMode = 'navigation' | 'battle' | 'dialogue'
@@ -60,6 +59,8 @@ export interface QuickAbilitySource {
 
 export interface QuickMenuOpenOptions {
   startTier?: QuickMenuTier
+  /** Restrict the rings shown (battle ITM → ['items'], ABL → ['abilities']). */
+  tiers?: QuickMenuTier[]
   /** Battle mode: receives the chosen item/ability (or none) when the ring closes. */
   onResult?: (result: QuickMenuResult) => void
 }
@@ -86,8 +87,8 @@ interface Ring {
   labels: THREE.Sprite[]
   currentYaw: number
   targetYaw: number
-  radius: number
-  y: number
+  /** Index in the vertical stack (0 = bottom). */
+  level: number
 }
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -96,10 +97,17 @@ const CIRCLE_SEGMENTS = 64
 const ITEM_MESH_SCALE = 0.35
 const SPIN_SPEED = 1.5
 const RING_LERP_SPEED = 8.0
+const STACK_LERP_SPEED = 9.0
 const OVERLAY_Z = 12150
-const TIER_LAYOUT: Record<QuickMenuTier, { radius: number; y: number; color: number; title: string }> = {
-  items:     { radius: 2.2, y: 1.0, color: 0xffd866, title: 'Items' },
-  abilities: { radius: 1.8, y: 2.15, color: 0x9fd8ff, title: 'Abilities' },
+/** Shared ring radius — every tier passes through the same static focus frame. */
+const RING_RADIUS = 2.0
+/** Height of the static focus frame above the player's feet. */
+const FOCUS_Y = 1.25
+/** Vertical distance between stacked rings. */
+const TIER_SPACING = 1.15
+const TIER_STYLE: Record<QuickMenuTier, { color: number; title: string }> = {
+  items:     { color: 0xffd866, title: 'Items' },
+  abilities: { color: 0x9fd8ff, title: 'Abilities' },
 }
 
 // ─── InventoryDisplay (quick menu) ───────────────────────────────────────────
@@ -117,6 +125,12 @@ export class InventoryDisplay {
   private isActive = false
   private mode: QuickMenuMode = 'navigation'
   private root: THREE.Group | null = null
+  /** Holds every ring; slides vertically so the active ring meets the focus frame. */
+  private stack: THREE.Group | null = null
+  private stackCurrentY = 0
+  private stackTargetY = 0
+  private focusFrame: THREE.Sprite | null = null
+  private focusTime = 0
   private rings: Ring[] = []
   private activeRing = 0
   private frontYaw = 0
@@ -132,7 +146,6 @@ export class InventoryDisplay {
   private overlayTitle: HTMLDivElement | null = null
   private overlayName: HTMLDivElement | null = null
   private overlayDesc: HTMLDivElement | null = null
-  private overlayHint: HTMLDivElement | null = null
   private statusTimer: number | null = null
 
   private inputMode: ActiveInputMode = 'keyboard'
@@ -167,6 +180,7 @@ export class InventoryDisplay {
   public setSoundSystem(sound: SoundSystem): void { this.soundSystem = sound }
   public setPlayerStats(stats: PlayerStatsSystem): void { this.playerStats = stats }
   public setAbilitySource(source: QuickAbilitySource): void { this.abilitySource = source }
+  public getAbilitySource(): QuickAbilitySource | null { return this.abilitySource }
   public setItemEffectHook(fn: (effects: Array<{ stat: string; value: number }>) => void): void { this.itemEffectHook = fn }
 
   /** True when the display should suspend player/NPC simulation (navigation mode only). */
@@ -182,6 +196,31 @@ export class InventoryDisplay {
     if (this.isPaused()) return
     if (this.isActive) this.close()
     else this.open()
+  }
+
+  /**
+   * Consume one `itemId` and apply its effects (HP via PlayerStats, EP/status via
+   * the hook). Used by the ring in the field and by BattleSystem at the "use"
+   * beat of the item animation. Returns null if it could not be used.
+   */
+  public applyItemUse(itemId: string, mode: 'battle' | 'navigation'): ItemEffect[] | null {
+    const effects = this.itemSystem.useItem(itemId, mode)
+    if (effects === null) return null
+    this.playerStats?.applyEffects(effects)
+    this.itemEffectHook?.(effects)
+    return effects
+  }
+
+  /** Ids eligible for the loadout of `ctx` (the Deep Menu editor uses the same lists). */
+  public getAvailableIds(ctx: LoadoutContext, tier: QuickMenuTier): string[] {
+    if (tier === 'items') {
+      const inv = this.itemSystem.getInventory()
+      return (ctx === 'battle'
+        ? inv.filter(s => s.item.usableIn === 'battle' || s.item.usableIn === 'any')
+        : inv
+      ).map(s => s.item.id)
+    }
+    return (this.abilitySource?.list(ctx) ?? []).map(a => a.id)
   }
 
   /**
@@ -205,9 +244,13 @@ export class InventoryDisplay {
     this.root.position.copy(this.playerController.getPosition())
     this.root.position.y += 0.05
     this.scene.add(this.root)
+    this.stack = new THREE.Group()
+    this.root.add(this.stack)
 
-    const tiers: QuickMenuTier[] = mode === 'dialogue' || !this.abilitySource ? ['items'] : ['items', 'abilities']
-    this.rings = tiers.map(t => this.createRing(t))
+    let tiers: QuickMenuTier[] = mode === 'dialogue' || !this.abilitySource ? ['items'] : ['items', 'abilities']
+    if (options.tiers?.length) tiers = tiers.filter(t => options.tiers!.includes(t))
+    if (tiers.length === 0) tiers = ['items']
+    this.rings = tiers.map((t, i) => this.createRing(t, i))
     const startTier = options.startTier ?? this.memory[mode].tier
     this.activeRing = Math.max(0, this.rings.findIndex(r => r.tier === startTier))
     for (const ring of this.rings) {
@@ -217,11 +260,19 @@ export class InventoryDisplay {
       ring.currentYaw = ring.targetYaw
       ring.group.rotation.y = ring.currentYaw
     }
+    this.computeStackTarget()
+    this.stackCurrentY = this.stackTargetY
+    this.stack.position.y = this.stackCurrentY
+
+    this.focusFrame = this.makeFocusFrame()
+    this.focusFrame.position.set(Math.sin(this.frontYaw) * RING_RADIUS, FOCUS_Y, Math.cos(this.frontYaw) * RING_RADIUS)
+    this.root.add(this.focusFrame)
+    this.focusTime = 0
 
     this.buildOverlay()
     this.refreshHighlight()
     this.bindInput()
-    console.log(`🎒 Quick menu opened (${mode})`)
+    console.log(`⚡ Quick menu opened (${mode})`)
   }
 
   public close(): void {
@@ -236,12 +287,18 @@ export class InventoryDisplay {
 
     for (const r of this.rings) this.disposeRing(r)
     this.rings = []
+    if (this.focusFrame) {
+      this.focusFrame.material.map?.dispose()
+      this.focusFrame.material.dispose()
+      this.focusFrame = null
+    }
     if (this.root) this.scene.remove(this.root)
     this.root = null
+    this.stack = null
     this.removeOverlay()
     this.unbindInput()
 
-    if (this.mode === 'battle' && this.pendingResult.type !== 'ability') {
+    if (this.mode === 'battle' && this.pendingResult.type === 'none') {
       this.cameraManager.battleCutTo('attackerFocus')
     }
 
@@ -252,10 +309,10 @@ export class InventoryDisplay {
     this.onCloseCallback = null
     onResult?.(result)
     onClose?.()
-    console.log('🎒 Quick menu closed')
+    console.log('⚡ Quick menu closed')
   }
 
-  /** Spin slot objects and ease every ring toward its selection. */
+  /** Spin slot objects, ease rings toward their selection and the stack toward the focus frame. */
   public update(dt: number): void {
     if (!this.isActive) return
     for (const ring of this.rings) {
@@ -270,6 +327,15 @@ export class InventoryDisplay {
           obj.rotation.x += SPIN_SPEED * 0.3 * dt
         }
       }
+    }
+    if (this.stack) {
+      this.stackCurrentY += (this.stackTargetY - this.stackCurrentY) * Math.min(1, STACK_LERP_SPEED * dt)
+      this.stack.position.y = this.stackCurrentY
+    }
+    if (this.focusFrame) {
+      this.focusTime += dt
+      const pulse = 1 + Math.sin(this.focusTime * 4) * 0.05
+      this.focusFrame.scale.setScalar(1.05 * pulse)
     }
   }
 
@@ -292,6 +358,14 @@ export class InventoryDisplay {
   public handleConfirmInput(): boolean {
     if (!this.isActive || this.isPaused()) return false
     this.confirmSelected()
+    return true
+  }
+
+  /** Battle only: L / gamepad B / touch B — step back to the action bar. */
+  public handleBackInput(): boolean {
+    if (!this.isActive || this.isPaused() || this.mode !== 'battle') return false
+    this.pendingResult = { type: 'none' }
+    this.close()
     return true
   }
 
@@ -342,6 +416,10 @@ export class InventoryDisplay {
           this.confirmSelected()
         }
         break
+      case 'KeyL':
+        if (this.mode !== 'battle') return
+        if (!e.repeat) this.handleBackInput()
+        break
       // J (toggle), I, Enter (pause), F2 … pass through to main.
       default: return
     }
@@ -371,9 +449,21 @@ export class InventoryDisplay {
       return
     }
     // Rings are ordered bottom → top, so "up" means a higher index.
-    this.activeRing = Math.max(0, Math.min(this.rings.length - 1, this.activeRing + (dir > 0 ? 1 : -1)))
+    const next = Math.max(0, Math.min(this.rings.length - 1, this.activeRing + (dir > 0 ? 1 : -1)))
+    if (next === this.activeRing) {
+      this.soundSystem?.playUISfx('dud')
+      return
+    }
+    this.activeRing = next
+    this.computeStackTarget()
     this.refreshHighlight()
     this.soundSystem?.playUISfx('hover')
+  }
+
+  /** Slide the stack so the active ring's slots sit at the focus height. */
+  private computeStackTarget(): void {
+    const ring = this.rings[this.activeRing]
+    this.stackTargetY = ring ? FOCUS_Y - ring.level * TIER_SPACING : 0
   }
 
   private computeTargetYaw(ring: Ring): void {
@@ -390,6 +480,7 @@ export class InventoryDisplay {
     const slot = ring?.slots[ring.selected]
     if (!ring || !slot) return
     if (slot.kind === 'close') {
+      this.pendingResult = { type: 'none' }
       this.close()
       return
     }
@@ -398,23 +489,25 @@ export class InventoryDisplay {
   }
 
   private useItem(ring: Ring, slot: InventorySlot): void {
-    const useMode = this.mode === 'dialogue' ? 'navigation' : this.mode
-    const effects = this.itemSystem.useItem(slot.item.id, useMode)
+    if (this.mode === 'battle') {
+      // Battle: validate only — BattleSystem consumes it at the "use" beat of the animation.
+      if (!this.itemSystem.canUse(slot.item.id, 'battle')) {
+        this.soundSystem?.playUISfx('dud')
+        this.flashStatus(`Can't use ${slot.item.name} here.`)
+        return
+      }
+      this.soundSystem?.playUISfx('confirm')
+      this.pendingResult = { type: 'item', itemId: slot.item.id }
+      this.close()
+      return
+    }
+    const effects = this.applyItemUse(slot.item.id, 'navigation')
     if (effects === null) {
       this.soundSystem?.playUISfx('dud')
       this.flashStatus(`Can't use ${slot.item.name} here.`)
       return
     }
     this.soundSystem?.playUISfx('confirm')
-    this.playerStats?.applyEffects(effects)
-    this.itemEffectHook?.(effects)
-
-    if (this.mode === 'battle') {
-      // Using an item spends the turn.
-      this.pendingResult = { type: 'item', itemId: slot.item.id }
-      this.close()
-      return
-    }
     this.flashStatus(`Used ${slot.item.name}!`)
     this.populateRing(ring)
     ring.selected = Math.min(ring.selected, ring.slots.length - 1)
@@ -436,7 +529,7 @@ export class InventoryDisplay {
       return
     }
     if (!this.abilitySource) return
-    // Close first so the world unfreezes and the effect plays out in view.
+    // Close first so the world unfreezes and the cast plays out in view.
     this.close()
     const res = this.abilitySource.castField(entry.id)
     this.soundSystem?.playUISfx(res.ok ? 'confirm' : 'dud')
@@ -444,41 +537,57 @@ export class InventoryDisplay {
 
   // ── Rings ────────────────────────────────────────────────────────────────
 
-  private createRing(tier: QuickMenuTier): Ring {
-    const layout = TIER_LAYOUT[tier]
+  private createRing(tier: QuickMenuTier, level: number): Ring {
+    const style = TIER_STYLE[tier]
     const group = new THREE.Group()
+    group.position.y = level * TIER_SPACING
     const verts: number[] = []
     for (let i = 0; i <= CIRCLE_SEGMENTS; i++) {
       const a = (i / CIRCLE_SEGMENTS) * Math.PI * 2
-      verts.push(Math.cos(a) * layout.radius, layout.y - 0.6, Math.sin(a) * layout.radius)
+      verts.push(Math.cos(a) * RING_RADIUS, -0.6, Math.sin(a) * RING_RADIUS)
     }
     const geom = new THREE.BufferGeometry()
     geom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
-    const line = new THREE.LineLoop(geom, new THREE.LineBasicMaterial({ color: layout.color, transparent: true, opacity: 0.45 }))
+    const line = new THREE.LineLoop(geom, new THREE.LineBasicMaterial({ color: style.color, transparent: true, opacity: 0.45 }))
     group.add(line)
-    this.root!.add(group)
+    this.stack!.add(group)
     return {
-      tier, title: layout.title, color: layout.color, slots: [], selected: 0, group, line,
-      objects: [], labels: [], currentYaw: 0, targetYaw: 0, radius: layout.radius, y: layout.y,
+      tier, title: style.title, color: style.color, slots: [], selected: 0, group, line,
+      objects: [], labels: [], currentYaw: 0, targetYaw: 0, level,
     }
   }
 
+  private loadoutContext(): LoadoutContext {
+    return this.mode === 'battle' ? 'battle' : 'field'
+  }
+
   private buildSlots(tier: QuickMenuTier): RingSlot[] {
-    const close: RingSlot = { kind: 'close', key: 'close', title: '↩ Close', desc: 'Close the quick menu.' }
+    const closeTitle = this.mode === 'battle' ? '↩ Back' : '↩ Close'
+    const close: RingSlot = { kind: 'close', key: 'close', title: closeTitle, desc: '' }
+    const ctx = this.loadoutContext()
     if (tier === 'items') {
-      const slots: RingSlot[] = this.itemSystem.getInventory().map(item => ({
-        kind: 'item', key: item.item.id, item,
-        title: `${item.item.icon} ${item.item.name}`,
-        desc: `${item.item.description}${item.item.stackable ? ` (x${item.quantity})` : ''}`,
-      }))
+      const inv = this.itemSystem.getInventory()
+      const ids = getLoadout(ctx, 'items', this.getAvailableIds(ctx, 'items'))
+      const slots: RingSlot[] = ids
+        .map(id => inv.find(s => s.item.id === id))
+        .filter((s): s is InventorySlot => !!s)
+        .map(item => ({
+          kind: 'item', key: item.item.id, item,
+          title: `${item.item.icon} ${item.item.name}`,
+          desc: `${item.item.description}${item.item.stackable ? ` (x${item.quantity})` : ''}`,
+        }))
       return [...slots, close]
     }
-    const context = this.mode === 'battle' ? 'battle' : 'field'
-    const slots: RingSlot[] = (this.abilitySource?.list(context) ?? []).map(a => ({
-      kind: 'ability', key: a.id, ability: a, blockedReason: a.blockedReason,
-      title: `${a.icon} ${a.name}  ·  ${a.cost} EP`,
-      desc: a.blockedReason ? `${a.summary}  —  ${a.blockedReason}` : a.summary,
-    }))
+    const list = this.abilitySource?.list(ctx) ?? []
+    const ids = getLoadout(ctx, 'abilities', list.map(a => a.id))
+    const slots: RingSlot[] = ids
+      .map(id => list.find(a => a.id === id))
+      .filter((a): a is QuickAbilityEntry => !!a)
+      .map(a => ({
+        kind: 'ability', key: a.id, ability: a, blockedReason: a.blockedReason,
+        title: `${a.icon} ${a.name}  ·  ${a.cost} EP`,
+        desc: a.blockedReason ? `${a.summary}  —  ${a.blockedReason}` : a.summary,
+      }))
     return [...slots, close]
   }
 
@@ -488,17 +597,17 @@ export class InventoryDisplay {
     const n = ring.slots.length
     ring.slots.forEach((slot, i) => {
       const angle = (i / n) * Math.PI * 2 - Math.PI / 2
-      const x = Math.cos(angle) * ring.radius
-      const z = Math.sin(angle) * ring.radius
+      const x = Math.cos(angle) * RING_RADIUS
+      const z = Math.sin(angle) * RING_RADIUS
       const obj = this.makeSlotObject(slot)
-      obj.position.set(x, ring.y, z)
+      obj.position.set(x, 0, z)
       ring.objects.push(obj)
       ring.group.add(obj)
       const badge = slot.item && slot.item.item.stackable && slot.item.quantity > 1 ? `x${slot.item.quantity}`
         : slot.ability ? `${slot.ability.cost}` : null
       if (badge) {
         const label = this.makeTextSprite(badge, slot.ability ? '#9fd8ff' : '#ffd866', 22)
-        label.position.set(x, ring.y + 0.55, z)
+        label.position.set(x, 0.55, z)
         ring.labels.push(label)
         ring.group.add(label)
       }
@@ -517,6 +626,28 @@ export class InventoryDisplay {
     const sprite = this.makeIconSprite(icon, slot.ability ? slot.ability.color : 0xcccccc)
     sprite.userData.baseScale = 0.55
     sprite.scale.setScalar(0.55)
+    return sprite
+  }
+
+  /** The static highlight: a soft glowing frame that never moves while the rings do. */
+  private makeFocusFrame(): THREE.Sprite {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 128
+    const ctx = canvas.getContext('2d')!
+    const g = ctx.createRadialGradient(64, 64, 34, 64, 64, 62)
+    g.addColorStop(0, 'rgba(255,240,180,0)')
+    g.addColorStop(0.55, 'rgba(255,230,150,0.15)')
+    g.addColorStop(0.8, 'rgba(255,230,150,0.9)')
+    g.addColorStop(1, 'rgba(255,230,150,0)')
+    ctx.fillStyle = g
+    ctx.fillRect(0, 0, 128, 128)
+    const mat = new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, depthTest: false,
+      blending: THREE.AdditiveBlending,
+    })
+    const sprite = new THREE.Sprite(mat)
+    sprite.renderOrder = 999
+    sprite.scale.setScalar(1.05)
     return sprite
   }
 
@@ -600,6 +731,8 @@ export class InventoryDisplay {
       })
       for (const l of ring.labels) l.material.opacity = activeTier ? 1 : 0.3
     })
+    const active = this.rings[this.activeRing]
+    if (this.focusFrame && active) this.focusFrame.material.color.set(active.color)
     this.updateInfo()
   }
 
@@ -618,13 +751,6 @@ export class InventoryDisplay {
       this.overlayName.textContent = slot?.title ?? ''
       this.overlayDesc.textContent = slot?.desc ?? ''
       this.overlayDesc.style.color = slot?.blockedReason ? '#c98f8f' : '#b9d0d8'
-    }
-    if (this.overlayHint) {
-      const nav = this.inputMode === 'gamepad' ? '← → Select · ↑ ↓ Ring'
-        : this.inputMode === 'touch' ? 'Swipe ◀▶ select · ▲▼ ring' : 'A/D Select · W/S Ring'
-      const confirm = this.inputMode === 'gamepad' ? 'A Confirm' : this.inputMode === 'touch' ? 'Tap Use' : 'K Confirm'
-      const toggle = this.inputMode === 'gamepad' ? 'X Close' : this.inputMode === 'touch' ? '↩ Close' : 'J Close'
-      this.overlayHint.textContent = `${nav}  •  ${confirm}  •  ${toggle}`
     }
   }
 
@@ -657,9 +783,7 @@ export class InventoryDisplay {
     this.overlayName.style.cssText = 'font-size:clamp(14px,4.4vw,18px);color:#ffd866;font-weight:bold;margin-bottom:6px;'
     this.overlayDesc = document.createElement('div')
     this.overlayDesc.style.cssText = 'font-size:clamp(12px,3.6vw,14px);color:#b9d0d8;margin-bottom:10px;min-height:2.4em;'
-    this.overlayHint = document.createElement('div')
-    this.overlayHint.style.cssText = 'font-size:11px;color:#888;letter-spacing:1px;'
-    panel.append(this.overlayName, this.overlayDesc, this.overlayHint)
+    panel.append(this.overlayName, this.overlayDesc)
 
     const row = document.createElement('div')
     row.style.cssText = 'display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:10px;pointer-events:auto;'
@@ -696,7 +820,7 @@ export class InventoryDisplay {
     if (this.statusTimer !== null) window.clearTimeout(this.statusTimer)
     this.statusTimer = null
     this.overlayRoot?.remove()
-    this.overlayRoot = this.overlayTitle = this.overlayName = this.overlayDesc = this.overlayHint = null
+    this.overlayRoot = this.overlayTitle = this.overlayName = this.overlayDesc = null
   }
 
   private flashStatus(msg: string): void {

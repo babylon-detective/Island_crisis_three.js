@@ -16,6 +16,9 @@ import type { PlayerStatsSystem } from './PlayerStatsSystem'
 import { type BattleActionId, type BattleActionDef, BATTLE_ACTION_DEFS, getBattleActionOrder } from './BattleActionConfig'
 import type { AbilitySystem, BattleAbilityContext, BattleTarget } from './abilities/AbilitySystem'
 import { CombatantStatus, elementForId } from './abilities/StatusEffects'
+import type { AbilityCastPresenter } from './vfx/AbilityCastPresenter'
+import type { VFXSystem, VFXHandle } from './vfx/VFXSystem'
+import { isPhysicalAbility } from './vfx/AbilityVFXTable'
 
 type ActiveInputMode = 'touch' | 'gamepad' | 'keyboard' | 'mouse'
 
@@ -24,7 +27,8 @@ type BattlePhase = 'player-turn' | 'resolving' | 'ended'
 /**
  * Command input is two-step: pick an action (left/right + confirm), then — for
  * targeted actions against a group — pick the enemy (left/right + confirm).
- * The target row ends with a "Back" slot instead of a cancel button.
+ * The target row ends with a "Back" slot, and L / gamepad B / touch B steps
+ * back one layer: target select → ring (ITM/ABL) → action bar.
  */
 type PendingTargetCommand = { kind: 'attack' } | { kind: 'talk' } | { kind: 'ability'; id: string }
 
@@ -214,6 +218,18 @@ export class BattleSystem {
     this.abilitySystem = abilities
   }
 
+  /** Cast / shot / item choreography + VFX (shared with the field loop). */
+  setCastPresenter(presenter: AbilityCastPresenter, vfx: VFXSystem): void {
+    this.castPresenter = presenter
+    this.vfx = vfx
+  }
+
+  private castPresenter: AbilityCastPresenter | null = null
+  private vfx: VFXSystem | null = null
+  private targetMarker: (VFXHandle & { moveTo(p: THREE.Vector3, seconds?: number): void }) | null = null
+  /** Seconds the camera holds on a defeated enemy (tunable from the debug panel). */
+  public deathHoldSeconds = 1.1
+
   /** Cloak / Sand conceal the player; Avoid scales the hostile engage range. */
   setEncounterModifiers(concealed: boolean, rateMultiplier: number): void {
     this.encounterConcealed = concealed
@@ -333,8 +349,8 @@ export class BattleSystem {
 
   handleAttackButton(source: InputTraceSource = 'system'): boolean {
     if (this.isActive) {
-      traceInputCommand({ source, target: 'battle', command: 'engage', result: 'ignored', details: { reason: 'battle-already-active' } })
-      return false
+      // In battle the fight button (L / gamepad B / touch B) is "back one layer".
+      return this.handleBackInput(source)
     }
     if (this.dialogueManager?.isDialogueActive()) {
       traceInputCommand({ source, target: 'battle', command: 'engage', result: 'blocked', details: { reason: 'dialogue-active' } })
@@ -451,7 +467,8 @@ export class BattleSystem {
     this.selectStep = 'target'
     this.pendingTarget = cmd
     this.targetCursor = Math.max(0, Math.min(this.selectedClusterIndex, this.clusterNpcIds.length - 1))
-    this.cameraManager?.battleCutTo('attackerFocus')
+    // Sweep onto the current candidate so target selection starts on the enemy.
+    if (this.cameraManager?.isInBattleMode()) this.cameraManager.getBattleCameraController().tweenTo('targetReaction', 0.35)
     this.statusText = `${this.describePendingTarget(cmd)} — choose a target.`
     this.renderBattleOverlay()
   }
@@ -468,7 +485,7 @@ export class BattleSystem {
     this.targetCursor = (this.targetCursor + dir + slots) % slots
     if (this.targetCursor < this.clusterNpcIds.length) {
       this.selectedClusterIndex = this.targetCursor
-      this.updateBattleTarget()
+      this.updateBattleTarget(true)
     }
     this.soundSystem?.playUISfx('hover')
     this.renderBattleOverlay()
@@ -480,9 +497,7 @@ export class BattleSystem {
     const cmd = this.pendingTarget
     if (!cmd || this.targetCursor >= this.clusterNpcIds.length) {
       traceInputCommand({ source, target: 'battle', command: 'target-back', result: 'executed' })
-      this.exitTargetSelect()
-      this.statusText = 'Choose an action.'
-      this.renderBattleOverlay()
+      this.stepBackFromTarget()
       return true
     }
     if (this.isCommandInputBlocked()) return true
@@ -497,6 +512,41 @@ export class BattleSystem {
   private exitTargetSelect(): void {
     this.selectStep = 'action'
     this.pendingTarget = null
+  }
+
+  /** Leave target select; an ability chosen from the ABL ring returns to that ring. */
+  private stepBackFromTarget(): void {
+    const cmd = this.pendingTarget
+    this.exitTargetSelect()
+    if (cmd?.kind === 'ability') {
+      this.openBattleQuickMenu('abilities')
+      return
+    }
+    this.statusText = 'Choose an action.'
+    this.cameraManager?.battleCutTo('attackerFocus')
+    this.renderBattleOverlay()
+  }
+
+  /**
+   * L / gamepad B / touch B during battle — step back one menu layer:
+   * target select → ring (or action bar) · ring → action bar · action bar → nothing.
+   */
+  public handleBackInput(source: InputTraceSource = 'system'): boolean {
+    if (!this.isActive || this.phase === 'ended' || this.victoryActive) return false
+    if (this.inventoryDisplay?.isInventoryActive()) {
+      const consumed = this.inventoryDisplay.handleBackInput()
+      traceInputCommand({ source, target: 'battle', command: 'back', result: consumed ? 'executed' : 'ignored', details: { layer: 'ring' } })
+      return consumed
+    }
+    if (this.selectStep === 'target') {
+      traceInputCommand({ source, target: 'battle', command: 'back', result: 'executed', details: { layer: 'target' } })
+      this.soundSystem?.playUISfx('menuClose')
+      this.stepBackFromTarget()
+      return true
+    }
+    traceInputCommand({ source, target: 'battle', command: 'back', result: 'ignored', details: { layer: 'actions' } })
+    this.soundSystem?.playUISfx('dud')
+    return true
   }
 
   private runTargetedCommand(cmd: PendingTargetCommand): void {
@@ -672,6 +722,7 @@ export class BattleSystem {
     this.stageClusterBattlePositions()
     this.syncBattleFacing()
 
+    this.syncTargetMarker(false)
     if (this.cameraManager && this.battlePlayerPos && this.battleEnemyPos) {
       console.log(`⚔️ Battle start: npc=${npcId}, trigger=${trigger}, cluster=${this.clusterNpcIds.length}, cameraModeBefore=${this.cameraManager.getCurrentMode()}`)
       this.cameraManager.enterBattleMode(this.battlePlayerPos, this.battleEnemyPos)
@@ -710,6 +761,14 @@ export class BattleSystem {
       return
     }
 
+    // A ranged weapon fires from where the player stands.
+    const weapon = this.itemSystem?.getEquipped('Weapon') ?? null
+    if (weapon?.data.range === 'ranged' && this.castPresenter) {
+      this.performRangedAttack(npc)
+      return
+    }
+    const strikeClip = weapon ? 'sword_attack' : 'attack'
+
     this.attackSequencePlaying = true
     this.skipTapCount = 0
 
@@ -734,7 +793,7 @@ export class BattleSystem {
         onStart: () => {
           this.playerController!.setPosition(strikePos)
           this.cameraManager!.updateBattlePositions(strikePos, this.battleEnemyPos!)
-          try { this.charAnimSystem.crossfadeTo('player', 'attack', 0.08) } catch (_) {}
+          try { this.charAnimSystem.crossfadeTo('player', strikeClip, 0.08) } catch (_) {}
         },
         onComplete: () => {
           this.performAttackDamage(npc, damage)
@@ -749,7 +808,7 @@ export class BattleSystem {
 
     if (willDefeat) {
       // NPC Death shot — hold on the fallen target before returning to the player.
-      sequence.push({ type: 'deathHold', duration: 1.1 })
+      sequence.push({ type: 'deathHold', duration: this.deathHoldSeconds })
     }
 
     sequence.push({
@@ -770,8 +829,49 @@ export class BattleSystem {
     this.cameraManager.battlePlaySequence(sequence)
   }
 
+  /** Ranged weapon ATK: aim + shoot in place, tracer to the target, damage on contact. */
+  private performRangedAttack(npc: NPCInstance): void {
+    if (!this.castPresenter || !this.battlePlayerPos || !this.battleEnemyPos) return
+    this.attackSequencePlaying = true
+    this.skipTapCount = 0
+    this.phase = 'resolving'
+    const damage = this.rollAttackDamageAgainst(npc.id)
+    const target = this.battleEnemyPos.clone().add(new THREE.Vector3(0, 1.0, 0))
+    this.cameraManager?.battleCutTo('attackerFocus')
+    this.castPresenter.presentShot({
+      casterPos: this.battlePlayerPos.clone(),
+      facing: this.battleFacing(),
+      target,
+      onImpact: () => {
+        this.cameraManager?.battleCutTo('targetReaction')
+        this.performAttackDamage(npc, damage)
+        if (this.clusterHPs.has(npc.id)) {
+          try { this.charAnimSystem.crossfadeTo(npc.id, 'hit', 0.08) } catch (_) {}
+        }
+      },
+      onDone: () => {
+        this.attackSequencePlaying = false
+        if (this.phase === 'ended' || !this.isActive) return
+        if (this.clusterHPs.has(npc.id)) {
+          try { this.charAnimSystem.crossfadeTo(npc.id, 'idle', 0.15) } catch (_) {}
+        }
+        this.phase = 'player-turn'
+        this.resolveEnemyTurn(this.attackResultText(npc.id))
+      },
+    })
+  }
+
+  /** Unit XZ vector from the player toward the selected enemy. */
+  private battleFacing(): THREE.Vector3 {
+    if (!this.battlePlayerPos || !this.battleEnemyPos) return new THREE.Vector3(0, 0, 1)
+    const f = this.battleEnemyPos.clone().sub(this.battlePlayerPos)
+    f.y = 0
+    return f.lengthSq() > 1e-6 ? f.normalize() : new THREE.Vector3(0, 0, 1)
+  }
+
   private isBattleCameraBusy(): boolean {
     if (this.animSync?.busy) return true
+    if (this.castPresenter?.busy) return true
     return this.cameraManager?.getBattleCameraController().busy ?? false
   }
 
@@ -794,6 +894,8 @@ export class BattleSystem {
   private skipBattleSequence(): void {
     // Skip animation-synced sequences first
     this.animSync?.skip()
+    // Cast / shot / item choreography fires its remaining beats (damage still resolves)
+    this.castPresenter?.skip()
     // Skip opening cinematic / legacy queue
     const ctrl = this.cameraManager?.getBattleCameraController()
     if (ctrl) {
@@ -818,7 +920,8 @@ export class BattleSystem {
   /** Damage-only portion of the attack turn (no camera). */
   private lastDamageDealt = 0
   private rollAttackDamage(): number {
-    return 5 + Math.floor(Math.random() * 5)
+    const weaponBonus = this.itemSystem?.getEquipped('Weapon')?.data.statMods.attack ?? 0
+    return 5 + Math.floor(Math.random() * 5) + weaponBonus
   }
   /** Basic attack damage, scaled by attack/defense stages, elements and Delude. */
   private rollAttackDamageAgainst(npcId: string): number {
@@ -927,30 +1030,14 @@ export class BattleSystem {
     this.openBattleQuickMenu('abilities')
   }
 
-  /**
-   * Quick-menu toggle (J / gamepad X) during battle: closes the ring if open,
-   * otherwise opens it on the player's turn while choosing an action.
-   */
-  public toggleQuickMenu(source: InputTraceSource = 'system'): boolean {
-    if (!this.isActive || !this.inventoryDisplay) return false
-    if (this.inventoryDisplay.isInventoryActive()) {
-      this.inventoryDisplay.close()
-      traceInputCommand({ source, target: 'battle', command: 'quick-menu-close', result: 'executed' })
-      return true
-    }
-    if (this.phase !== 'player-turn' || this.selectStep !== 'action' || this.isCommandInputBlocked()) return false
-    traceInputCommand({ source, target: 'battle', command: 'quick-menu-open', result: 'executed' })
-    this.openBattleQuickMenu('items')
-    return true
-  }
-
-  /** ITM / ABL both open the quick-menu rings (Items + Abilities tiers). */
-  private openBattleQuickMenu(startTier: 'items' | 'abilities'): void {
+  /** ITM opens the Items ring, ABL the Abilities ring (battle loadout, one tier each). */
+  private openBattleQuickMenu(tier: 'items' | 'abilities'): void {
     if (!this.inventoryDisplay || this.inventoryDisplay.isInventoryActive()) return
-    this.statusText = startTier === 'abilities' ? 'Choose an ability…' : 'Choose an item…'
+    this.statusText = tier === 'abilities' ? 'Choose an ability…' : 'Choose an item…'
     this.renderBattleOverlay()
     this.inventoryDisplay.open('battle', undefined, {
-      startTier,
+      startTier: tier,
+      tiers: [tier],
       onResult: result => this.handleQuickMenuResult(result),
     })
   }
@@ -962,44 +1049,182 @@ export class BattleSystem {
       return
     }
     if (result.type === 'item') {
-      this.animatePlayerHPTo(this.playerHP)
-      const npc = this.npcSystem.getNPC(this.activeNpcId ?? '')
-      this.statusText = 'Item used.'
-      this.renderBattleOverlay()
-      if (npc) setTimeout(() => this.resolveEnemyTurn(`${npc.id} retaliates!`), 400)
+      this.performItemUse(result.itemId)
       return
     }
     this.statusText = 'Choose an action.'
     this.renderBattleOverlay()
   }
 
-  /** Public so debug tools / scripts can cast directly. */
+  /**
+   * Item from the ITM ring: interact clip + sparkle in place; the item is
+   * consumed and applied at the "use" beat, then the enemy acts at once.
+   */
+  private performItemUse(itemId: string): void {
+    const def = this.itemSystem?.getDefinition(itemId)
+    const apply = (): string => {
+      const fx = this.inventoryDisplay?.applyItemUse(itemId, 'battle') ?? null
+      this.animatePlayerHPTo(this.playerHP)
+      const text = fx && def ? `Used ${def.icon} ${def.name}!` : `Can't use ${def?.name ?? 'that'} right now.`
+      this.statusText = text
+      this.renderBattleOverlay()
+      return text
+    }
+    const npc = this.npcSystem.getNPC(this.activeNpcId ?? '')
+    if (!this.castPresenter || !this.battlePlayerPos) {
+      const text = apply()
+      if (npc) this.resolveEnemyTurn(text)
+      return
+    }
+    this.phase = 'resolving'
+    this.attackSequencePlaying = true
+    this.skipTapCount = 0
+    this.cameraManager?.battleCutTo('attackerFocus')
+    let text = ''
+    this.castPresenter.presentItemUse({
+      casterPos: this.battlePlayerPos.clone(),
+      onUse: () => { text = apply() },
+      onDone: () => {
+        this.attackSequencePlaying = false
+        if (!this.isActive || this.phase === 'ended') return
+        this.phase = 'player-turn'
+        if (npc) this.resolveEnemyTurn(text)
+        else this.renderBattleOverlay()
+      },
+    })
+  }
+
+  /**
+   * Public so debug tools / scripts can cast directly.
+   * Physical abilities dash in (like ATK); everything else is cast in place:
+   * spell_enter (concentrate) → spell_shoot (release VFX) → impact → enemy turn.
+   * The ability resolves at the impact beat.
+   */
   castBattleAbility(id: string): boolean {
     if (!this.isActive || this.phase !== 'player-turn' || !this.abilitySystem) return false
-    const def = this.abilitySystem.getDefinition(id)
-    const result = this.abilitySystem.castInBattle(id, this.buildAbilityContext())
-    this.animatePlayerHPTo(this.playerHP)
-    const text = result.messages.join(' ')
-    if (!result.ok) {
-      this.statusText = text
+    const a = this.abilitySystem
+    const def = a.getDefinition(id)
+    const blocked = a.checkUsable(id, 'battle')
+    if (!def || blocked) {
+      this.statusText = blocked ?? 'You cannot use that.'
       this.renderBattleOverlay()
       return false
     }
 
-    const offensive = def?.battle?.effects.some(e => e.kind === 'damage' || e.kind === 'status' || e.kind === 'drain-ep') ?? false
-    try { this.charAnimSystem.crossfadeTo('player', offensive ? 'attack' : 'idle', 0.1) } catch (_) {}
-    if (this.checkAllEnemiesDefeated(`${text} All enemies defeated!`)) return true
-
-    this.phase = 'resolving'
-    this.statusText = text
-    this.renderBattleOverlay()
-    setTimeout(() => {
-      try { this.charAnimSystem.crossfadeTo('player', 'idle', 0.15) } catch (_) {}
-      if (!this.isActive || this.phase !== 'resolving') return
+    const resolve = (): { ok: boolean; text: string } => {
+      const result = a.castInBattle(id, this.buildAbilityContext())
+      this.animatePlayerHPTo(this.playerHP)
+      const text = result.messages.join(' ')
+      this.statusText = text
+      this.renderBattleOverlay()
+      return { ok: result.ok, text }
+    }
+    const finish = (outcome: { ok: boolean; text: string }) => {
+      this.attackSequencePlaying = false
+      if (!this.isActive || this.phase === 'ended') return
+      if (this.checkAllEnemiesDefeated(`${outcome.text} All enemies defeated!`)) return
       this.phase = 'player-turn'
-      this.resolveEnemyTurn(text)
-    }, 1100)
+      if (!outcome.ok) {
+        // Nothing was spent — the player keeps the turn.
+        this.renderBattleOverlay()
+        this.forceAttackerFocusIfWaitingForInput()
+        return
+      }
+      this.resolveEnemyTurn(outcome.text)
+    }
+
+    const canStage = !!(this.cameraManager?.isInBattleMode() && this.battlePlayerPos && this.battleEnemyPos)
+    if (isPhysicalAbility(def) && canStage && this.playerController) {
+      this.performPhysicalAbility(def.icon + ' ' + def.name, resolve, finish)
+      return true
+    }
+    if (!this.castPresenter || !canStage) {
+      finish(resolve())
+      return true
+    }
+
+    // Spell: cast in place.
+    this.phase = 'resolving'
+    this.attackSequencePlaying = true
+    this.skipTapCount = 0
+    this.statusText = `${def.icon} ${def.name}!`
+    this.renderBattleOverlay()
+    const chest = (p: THREE.Vector3) => p.clone().add(new THREE.Vector3(0, 1.0, 0))
+    const mode = def.battle?.target ?? 'enemy'
+    const targets = mode === 'enemy'
+      ? [chest(this.battleEnemyPos!)]
+      : mode === 'all-enemies'
+        ? this.clusterNpcIds.map(nid => chest(this.clusterPositions.get(nid) ?? this.battleEnemyPos!))
+        : []
+    const offensive = mode === 'enemy' || mode === 'all-enemies'
+    this.cameraManager!.battleCutTo('attackerFocus')
+    let outcome = { ok: false, text: '' }
+    this.castPresenter.presentSpell({
+      def,
+      loop: 'battle',
+      casterPos: this.battlePlayerPos!.clone(),
+      facing: this.battleFacing(),
+      targets,
+      onRelease: () => {
+        if (offensive) this.cameraManager?.getBattleCameraController().tweenTo('wideAction', 0.3)
+      },
+      onImpact: () => {
+        if (mode === 'enemy') this.cameraManager?.battleCutTo('targetReaction')
+        outcome = resolve()
+        if (offensive) {
+          for (const nid of this.clusterNpcIds) {
+            try { this.charAnimSystem.crossfadeTo(nid, 'hit', 0.08) } catch (_) {}
+          }
+        }
+      },
+      onDone: () => {
+        for (const nid of this.clusterNpcIds) {
+          try { this.charAnimSystem.crossfadeTo(nid, 'idle', 0.15) } catch (_) {}
+        }
+        finish(outcome)
+      },
+    })
     return true
+  }
+
+  /** Physical ability: dash to the target, strike, resolve on impact, return. */
+  private performPhysicalAbility(
+    label: string,
+    resolve: () => { ok: boolean; text: string },
+    finish: (o: { ok: boolean; text: string }) => void,
+  ): void {
+    const fwd = this.battleFacing()
+    const strikePos = this.battleEnemyPos!.clone().addScaledVector(fwd, -this.strikeRange)
+    strikePos.y = this.battlePlayerPos!.y
+    const originalPlayerPos = this.battlePlayerPos!.clone()
+    this.phase = 'resolving'
+    this.attackSequencePlaying = true
+    this.skipTapCount = 0
+    this.statusText = `${label}!`
+    this.renderBattleOverlay()
+    let outcome = { ok: false, text: '' }
+    this.cameraManager!.battlePlaySequence([
+      {
+        type: 'strikeImpact',
+        duration: 0.55,
+        onStart: () => {
+          this.playerController!.setPosition(strikePos)
+          this.cameraManager!.updateBattlePositions(strikePos, this.battleEnemyPos!)
+          try { this.charAnimSystem.crossfadeTo('player', 'attack_cross', 0.08) } catch (_) {}
+        },
+        onComplete: () => { outcome = resolve() },
+      },
+      {
+        type: 'attackerFocus',
+        duration: 0.3,
+        onStart: () => {
+          this.playerController!.setPosition(originalPlayerPos)
+          if (this.battleEnemyPos) this.cameraManager!.updateBattlePositions(originalPlayerPos, this.battleEnemyPos)
+          try { this.charAnimSystem.crossfadeTo('player', 'idle', 0.15) } catch (_) {}
+        },
+        onComplete: () => finish(outcome),
+      },
+    ])
   }
 
   /**
@@ -1113,17 +1338,15 @@ export class BattleSystem {
     this.statusText = `Used ${slot.item.icon} ${slot.item.name}!`
     this.renderBattleOverlay()
     const npc = this.npcSystem.getNPC(this.activeNpcId ?? '')
-    if (npc) {
-      setTimeout(() => this.resolveEnemyTurn(`${npc.id} retaliates!`), 700)
-    }
+    if (npc) this.resolveEnemyTurn(this.statusText)
   }
 
   /**
    * Enemy attack turn — deterministic four-shot sequence:
    * 1. enemyFocus     — attack banner shows while camera holds on the enemy.
-   * 2. playerReaction — enemy teleports next to the player, attack anim plays, damage applied on completion.
-   * 3. wideAction      — 2s reaction beat showing the outcome.
-   * 4. attackerFocus   — camera returns to the player; input unlocks.
+   * 2. playerReaction — enemy teleports next to the player, attack anim plays, damage applied on completion,
+   *                     and the turn passes straight back to the player (no reaction pause).
+   * 3. attackerFocus   — camera returns to the player; input unlocks.
    */
   private resolveEnemyTurn(prefix: string): void {
     const npc = this.npcSystem.getNPC(this.activeNpcId ?? '')
@@ -1201,12 +1424,6 @@ export class BattleSystem {
           npc.position.copy(originalEnemyPos)
           npc.model.position.copy(originalEnemyPos)
           try { this.charAnimSystem.crossfadeTo(npc.id, 'idle', 0.15) } catch (_) {}
-        },
-      },
-      {
-        type: 'wideAction',
-        duration: 2.0,
-        onStart: () => {
           if (this.playerHP <= 0) {
             this.phase = 'ended'
             this.statusText = `${prefix} ${npc.id} strikes back for ${damage}. You were overwhelmed.`
@@ -1223,7 +1440,7 @@ export class BattleSystem {
       },
       {
         type: 'attackerFocus',
-        duration: 0.3,
+        duration: 0.05,
         onComplete: () => {
           this.attackSequencePlaying = false
           this.forceAttackerFocusIfWaitingForInput()
@@ -1256,6 +1473,9 @@ export class BattleSystem {
     this.attackSequencePlaying = false
     if (this.hpAnimHandle !== null) { cancelAnimationFrame(this.hpAnimHandle); this.hpAnimHandle = null }
     this.animSync?.abort()
+    this.castPresenter?.cancel()
+    this.targetMarker?.stop()
+    this.targetMarker = null
     this.battlePlayerPos = null
     this.battleEnemyPos = null
     this.restoreClusterPositions()
@@ -1486,19 +1706,46 @@ export class BattleSystem {
   }
 
   /** Switch the active battle target to the currently selected cluster NPC. */
-  private updateBattleTarget(): void {
+  /**
+   * Point the battle at the selected cluster enemy. `animated` (player picking a
+   * target with ◀▶) sweeps the camera onto the new enemy and back so the change
+   * of target reads clearly; mid-sequence retargets (a defeat) just snap.
+   */
+  private updateBattleTarget(animated = false): void {
     const selectedId = this.clusterNpcIds[this.selectedClusterIndex]
     if (!selectedId) return
 
+    const changed = selectedId !== this.activeNpcId
     this.activeNpcId = selectedId
     this.enemyHP = this.clusterHPs.get(selectedId) ?? this.maxEnemyHP
     this.battleEnemyPos = this.clusterPositions.get(selectedId) ?? null
 
     // Update camera and player facing
     if (this.battlePlayerPos && this.battleEnemyPos && this.cameraManager) {
-      this.cameraManager.updateBattlePositions(this.battlePlayerPos, this.battleEnemyPos)
+      if (animated && changed && this.cameraManager.isInBattleMode() && !this.isBattleCameraBusy()) {
+        // In target select the camera stays on the candidate; on the action bar it returns to the player.
+        this.cameraManager.getBattleCameraController().retarget(this.battlePlayerPos, this.battleEnemyPos, {
+          focusShot: 'targetReaction',
+          returnShot: this.selectStep === 'target' ? null : 'attackerFocus',
+          duration: 0.4,
+          hold: 0.3,
+        })
+      } else {
+        this.cameraManager.updateBattlePositions(this.battlePlayerPos, this.battleEnemyPos)
+      }
     }
+    this.syncTargetMarker(animated)
     this.syncBattleFacing()
+  }
+
+  /** Pulsing ground ring under the selected enemy (created on demand, glides on retarget). */
+  private syncTargetMarker(animated: boolean): void {
+    if (!this.vfx || !this.isActive || !this.battleEnemyPos) return
+    if (!this.targetMarker || this.targetMarker.done) {
+      this.targetMarker = this.vfx.targetMarker(this.battleEnemyPos, { color: 0xff6b6b, color2: 0xffd866 }, 1.1)
+      return
+    }
+    this.targetMarker.moveTo(this.battleEnemyPos, animated ? 0.35 : 0.01)
   }
 
   /**
@@ -1516,7 +1763,7 @@ export class BattleSystem {
     }
     this.selectedClusterIndex =
       (this.selectedClusterIndex + dir + this.clusterNpcIds.length) % this.clusterNpcIds.length
-    this.updateBattleTarget()
+    this.updateBattleTarget(true)
     this.renderBattleOverlay()
     traceInputCommand({
       source, target: 'battle',
@@ -1596,8 +1843,8 @@ export class BattleSystem {
       const enemyText = this.enemyStatsRevealed
         ? `Enemy ${this.enemyHP}/${this.maxEnemyHP}`
         : 'Enemy HP: ???'
-      const a = this.abilitySystem
-      const playerExtra = a ? `  EP ${a.getEP()}/${a.getMaxEP()}${a.getLeader()?.status.describe() ? ' ' + a.getLeader()!.status.describe() : ''}` : ''
+      const leaderStatus = this.abilitySystem?.getLeader()?.status.describe() ?? ''
+      const playerExtra = leaderStatus ? ` ${leaderStatus}` : ''
       this.overlayHPText.textContent =
         `Player ${Math.round(value)}/${this.maxPlayerHP}${playerExtra}   |   ${enemyText}${enemyStatus ? ' ' + enemyStatus : ''}`
     }
@@ -1664,21 +1911,22 @@ export class BattleSystem {
     this.overlayChoices.innerHTML = ''
 
     if (this.phase === 'ended') {
-      const hint = document.createElement('div')
-      hint.textContent = this.getContinueHintText()
-      hint.style.cssText = 'color:#ffd866;font-size:14px;padding-top:8px;text-shadow:0 0 12px rgba(0,0,0,0.85);'
+      // Bare "continue" glyph (no control legend) — tappable on touch.
+      const cont = document.createElement('div')
+      cont.textContent = '▶'
+      cont.style.cssText = 'color:#ffd866;font-size:18px;padding-top:8px;text-shadow:0 0 12px rgba(0,0,0,0.85);'
       if (this.inputMode === 'touch') {
-        hint.style.pointerEvents = 'auto'
-        hint.style.cursor = 'pointer'
-        hint.style.padding = '12px 24px'
-        hint.style.touchAction = 'manipulation'
-        hint.addEventListener('touchend', (e) => {
+        cont.style.pointerEvents = 'auto'
+        cont.style.cursor = 'pointer'
+        cont.style.padding = '12px 24px'
+        cont.style.touchAction = 'manipulation'
+        cont.addEventListener('touchend', (e) => {
           e.preventDefault()
           e.stopPropagation()
           this.leaveBattle(true)
         })
       }
-      this.overlayChoices.appendChild(hint)
+      this.overlayChoices.appendChild(cont)
       return
     }
 
@@ -1784,11 +2032,6 @@ export class BattleSystem {
       row.appendChild(chip)
     })
     this.overlayChoices.appendChild(row)
-    const hint = document.createElement('div')
-    hint.style.cssText = 'color:#ffd9c7;font-size:11px;opacity:0.75;letter-spacing:1px;margin-top:4px;'
-    hint.textContent = this.inputMode === 'touch' ? 'Tap a target'
-      : this.inputMode === 'gamepad' ? '◀ ▶ Target  •  A Confirm' : 'A/D Target  •  K Confirm'
-    this.overlayChoices.appendChild(hint)
   }
 
   private updateChoiceHighlight(): void {
@@ -1892,17 +2135,6 @@ export class BattleSystem {
         return 'B. FIGHT'
       default:
         return 'L. FIGHT'
-    }
-  }
-
-  private getContinueHintText(): string {
-    switch (this.inputMode) {
-      case 'touch':
-        return '[Tap to continue]'
-      case 'gamepad':
-        return '[Press A to return to gameplay]'
-      default:
-        return '[Press K to return to gameplay]'
     }
   }
 

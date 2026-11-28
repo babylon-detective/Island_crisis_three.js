@@ -50,23 +50,27 @@ or through the debug console (`switchCamera('freeview')`).
 
 ### Unified controls (menus, talk, battle)
 
-Keyboard `J I K L` mirrors gamepad `X Y A B`. There is **one confirm button**
-and **no cancel button**. Every list ends with an opt-out slot (`↩ Close`,
-`↩ Back` or `↩ Stay`), and a menu closes with the same control that opened it.
+Keyboard `J I K L` mirrors gamepad `X Y A B`. There is **one confirm button**.
+Outside battle there is **no cancel button**: every list ends with an opt-out
+slot (`↩ Close`, `↩ Back` or `↩ Stay`), and a menu closes with the same control
+that opened it. In battle, `L` / `B` steps back one menu layer.
 
 | Keyboard | Gamepad | Touch | Action |
 |---|---|---|---|
 | **K** | **A** | A button / tap item | Universal confirm: talk, continue, pick up, use highlighted entry |
-| **L** | **B** | B button | Fight (start a battle near an enemy) |
-| **J** | **X** | 🎒 | Toggle quick menu: Items ring + Abilities ring (field, dialogue, battle) |
-| **I** | **Y** | ≡ | Toggle system Menu (VITALS · COMBAT · ABILITIES · ACTIONS cards) |
+| **L** | **B** | B button | Fight (start a battle near an enemy) · in battle: back one layer |
+| **J** | **X** | ⚡ | Toggle **Quick Menu**: Items ring + Abilities ring (field, dialogue; not battle) |
+| **I** | **Y** | ≡ | Toggle **Deep Menu** (VITALS · COMBAT · ABILITIES · LOADOUT · ACTIONS cards; not battle) |
 | **A / D**, ← → | ◀ ▶ | swipe / ◀ ▶ | Move highlight: ring slot, Menu card, battle action or target |
 | **W / S**, ↑ ↓ | ▲ ▼ | swipe / ▲ ▼ | Switch ring tier, Menu row, dialogue choice |
 | **Enter** | **Start** | IC button | Pause |
 | hold toward ledge | hold toward ledge | hold toward ledge | Auto-climb |
 
-**Battle:** use ◀ ▶ to pick an action and press confirm. In a group of enemies,
-use ◀ ▶ to pick a target (or `↩ Back`) and press confirm again.
+**Battle:** use ◀ ▶ to pick an action and press confirm. `ITM` / `ABL` open the
+Items / Abilities ring (battle loadout). In a group of enemies, use ◀ ▶ to pick
+a target and press confirm again. `L` / `B` steps back a layer. ATK dashes in
+(melee / unarmed) or fires from place (ranged weapon); spells and items are
+used in place with their own animation and GLSL VFX.
 
 See [`docs/ABILITY_SYSTEM.md`](docs/ABILITY_SYSTEM.md) for the full Combat / Field / Shared hierarchy.
 

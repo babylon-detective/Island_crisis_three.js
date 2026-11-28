@@ -24,6 +24,8 @@ import { AbilityHUD } from './AbilityHUD'
 import { CombatantStatus } from './StatusEffects'
 import { pathLabel } from './AbilityCatalog'
 import type { QuickAbilitySource } from '../InventoryDisplay'
+import type { AbilityCastPresenter } from '../vfx/AbilityCastPresenter'
+import type { VFXSystem } from '../vfx/VFXSystem'
 import type { Element } from './AbilityTypes'
 
 export interface AbilityRuntimeDeps {
@@ -59,6 +61,9 @@ export class AbilityRuntime {
   private encounterRate = 1
   private transport: Transport | null = null
   private bursts: Burst[] = []
+  private presenter: AbilityCastPresenter | null = null
+  private vfx: VFXSystem | null = null
+  private fieldCasting = false
   private burstGeo = new THREE.SphereGeometry(1, 16, 12)
 
   /** Tunables exposed in the debug editor. */
@@ -156,7 +161,8 @@ export class AbilityRuntime {
         return g >= d.oceanLevel + this.runtimeConfig.beachBandMin && g <= d.oceanLevel + this.runtimeConfig.beachBandMax
       },
       notify: msg => this.hud.toast(msg, 'info'),
-      burst: (pos, element) => this.spawnBurst(pos, element),
+      // The cast presenter already plays a GLSL impact — only fall back to the plain burst without it.
+      burst: (pos, element) => { if (!this.presenter) this.spawnBurst(pos, element) },
     }
   }
 
@@ -189,17 +195,72 @@ export class AbilityRuntime {
         summary: a.describeFor(def, context),
         blockedReason: a.checkUsable(def.id, context),
       })),
-      castField: id => {
-        const res = a.castInField(id)
-        return { ok: res.ok, message: res.messages.join(' ') }
-      },
+      castField: id => this.castFieldPresented(id),
       getEPLabel: () => `EP ${a.getEP()}/${a.getMaxEP()}`,
     }
   }
 
   cast(id: string): boolean {
     if (this.deps.battle.isBattleActive()) return this.deps.battle.castBattleAbility(id)
-    return this.abilities.castInField(id).ok
+    return this.castFieldPresented(id).ok
+  }
+
+  /** Shared cast choreography (same as battle): concentrate → release VFX → impact resolves the verb. */
+  setCastPresenter(presenter: AbilityCastPresenter, vfx?: VFXSystem): void {
+    this.presenter = presenter
+    this.vfx = vfx ?? null
+  }
+
+  /** Debug: play an ability's cast + VFX at the nearest NPC (or 4 m ahead) without resolving it. */
+  previewVFX(id: string, loop: 'battle' | 'field'): void {
+    const def = this.abilities.getDefinition(id)
+    if (!def || !this.presenter) return
+    const player = this.deps.player
+    const pos = player.getMesh().position.clone()
+    const npc = this.deps.npcs.getNPCsInRadius(pos, 12)[0]
+    const target = npc ? npc.position.clone() : pos.clone().addScaledVector(this.facing(), 4)
+    target.y += 1.0
+    player.faceTowards(target)
+    this.presenter.presentSpell({ def, loop, casterPos: pos, facing: this.facing(), targets: [target], onImpact: () => {} })
+  }
+
+  /** True while a field cast animation is playing (movement locked). */
+  isCasting(): boolean {
+    return this.fieldCasting
+  }
+
+  /**
+   * Field cast with animation: face the target, play the spell choreography,
+   * and resolve castInField() at the impact beat. Casts that would fail outright
+   * (blocked / no target) resolve immediately so the failure toast shows at once.
+   */
+  private castFieldPresented(id: string): { ok: boolean; message: string } {
+    const a = this.abilities
+    if (this.fieldCasting) return { ok: false, message: '' }
+    const def = a.getDefinition(id)
+    const preview = this.presenter ? a.previewFieldTarget(id) : null
+    if (!def || !preview || !this.presenter) {
+      const res = a.castInField(id)
+      return { ok: res.ok, message: res.messages.join(' ') }
+    }
+    const player = this.deps.player
+    if (preview.points[0]) player.faceTowards(preview.points[0])
+    this.fieldCasting = true
+    player.setCastLock(true)
+    const unlock = () => {
+      this.fieldCasting = false
+      player.setCastLock(false)
+    }
+    this.presenter.presentSpell({
+      def,
+      loop: 'field',
+      casterPos: player.getMesh().position.clone(),
+      facing: this.facing(),
+      targets: preview.self ? [] : preview.points,
+      onImpact: () => { a.castInField(id) },
+      onDone: unlock,
+    })
+    return { ok: true, message: '' }
   }
 
   setRetreatPoint(p: THREE.Vector3): void {
@@ -313,6 +374,25 @@ export class AbilityRuntime {
             addEditorPrintButton(f, 'Ability Catalog', () => a.getAllDefinitions().map(d => ({
               id: d.id, name: d.name, nameStatus: d.nameStatus, path: d.path.join('/'), overlap: d.overlap, cost: d.cost,
             })))
+          },
+        },
+        {
+          id: 'abilities-vfx',
+          build: (gui: GUI) => {
+            const f = gui.addFolder('Cast & VFX')
+            const ids = a.getAllDefinitions().map(d => d.id)
+            const pick = { id: ids[0] ?? '', loop: 'battle' as 'battle' | 'field' }
+            f.add(pick, 'id', ids).name('Ability')
+            f.add(pick, 'loop', ['battle', 'field']).name('Look (loop)')
+            f.add({ play: () => this.previewVFX(pick.id, pick.loop) }, 'play').name('Preview at nearest NPC')
+            if (this.vfx) f.add(this.vfx, 'intensity', 0, 3, 0.05).name('VFX intensity')
+            if (this.presenter) {
+              const t = this.presenter.timings
+              const tf = f.addFolder('Cast timings (s)')
+              for (const key of Object.keys(t) as Array<keyof typeof t>) tf.add(t, key, 0, 2, 0.01).name(key)
+              addEditorPrintButton(tf, 'Cast Timings', () => ({ ...t }))
+            }
+            f.add(this.deps.battle, 'deathHoldSeconds', 0, 3, 0.05).name('Battle death hold (s)')
           },
         },
         {

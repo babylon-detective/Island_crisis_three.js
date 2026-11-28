@@ -223,6 +223,8 @@ export class BattleCameraController {
     return this.mobileModeActive ? SHOT_PARAMS_MOBILE[type] : SHOT_PARAMS[type]
   }
 
+  private retargetFollowUp: { shot: BattleShotType; wait: number; duration: number } | null = null
+
   /** Set the fixed battle positions (exactly 8 units apart). */
   setBattlePositions(player: THREE.Vector3, enemy: THREE.Vector3): void {
     this.positions.player.copy(player)
@@ -307,8 +309,28 @@ export class BattleCameraController {
     }
   }
 
+  /**
+   * Animated change of target (battle cluster ◀▶): move the anchor positions,
+   * sweep the camera onto `focusShot` framing the new enemy, then — when
+   * `returnShot` is given — ease back after `hold` seconds. Only call while no
+   * shot sequence is playing (player input phases).
+   */
+  retarget(
+    player: THREE.Vector3,
+    enemy: THREE.Vector3,
+    opts: { focusShot?: BattleShotType; returnShot?: BattleShotType | null; duration?: number; hold?: number } = {},
+  ): void {
+    this.setBattlePositions(player, enemy)
+    const duration = opts.duration ?? 0.4
+    this.tweenTo(opts.focusShot ?? 'targetReaction', duration)
+    this.retargetFollowUp = opts.returnShot
+      ? { shot: opts.returnShot, wait: duration + (opts.hold ?? 0.35), duration: duration + 0.1 }
+      : null
+  }
+
   /** Immediately hard-cut to a shot type (no interpolation). */
   cutTo(type: BattleShotType, fovOverride?: number): void {
+    this.retargetFollowUp = null
     const { pos, lookAt } = this.computeShotPosAndLookAt(type)
     this.camera.position.copy(pos)
     this.camera.lookAt(lookAt)
@@ -356,6 +378,8 @@ export class BattleCameraController {
 
   /** Queue a sequence of shots to play in order. */
   playSequence(shots: BattleCameraShot[]): void {
+    this.retargetFollowUp = null
+    this.tweenState = null  // a running retarget sweep must not stall the queue
     this.queue = [...shots]
     this.currentShot = null
     this.advanceQueue()
@@ -369,6 +393,16 @@ export class BattleCameraController {
     if (this.openingActive) {
       this.updateOpening(deltaTime)
       return
+    }
+
+    // Pending return leg of a retarget sweep
+    if (this.retargetFollowUp && this.queue.length === 0 && !this.currentShot) {
+      this.retargetFollowUp.wait -= deltaTime
+      if (this.retargetFollowUp.wait <= 0) {
+        const f = this.retargetFollowUp
+        this.retargetFollowUp = null
+        this.tweenTo(f.shot, f.duration)
+      }
     }
 
     // Standalone tween (driven by BattleAnimSync)

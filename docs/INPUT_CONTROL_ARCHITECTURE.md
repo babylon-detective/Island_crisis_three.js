@@ -25,7 +25,9 @@ not tied to one feature. It means the same thing everywhere:
 | Move / navigate highlight | `W A S D`, arrows | Left stick, D-pad | Tap ground, swipe, on-screen arrows |
 | **Universal confirm** (talk, use highlighted item) | `K` | `A` | `A` button, or tap the item itself |
 | Fight | `L` | `B` | `B` button |
-| **Quick menu** toggle (Items + Abilities rings) | `J` | `X` | 🎒 |
+| **Quick Menu** toggle (Items + Abilities rings, field only) | `J` | `X` | ⚡ |
+| **Deep Menu** toggle (cards, incl. LOADOUT) | `I` | `Y` | ≡ |
+| **Back one layer** (battle only) | `L` | `B` | `↩ Back` slot |
 | **System Menu** toggle (cards) | `I` | `Y` | ≡ |
 | Pause | `Enter` | `Start` | `IC` start button |
 | Camera mode | — | `R3` | — |
@@ -37,11 +39,15 @@ Three rules apply to every menu:
 
 1. **One confirm button.** Whatever is highlighted is used with `K` / `A`.
    Touch can press the icon directly.
-2. **No cancel button.** Each list ends with an explicit opt-out slot, such as
-   `↩ Close`, `↩ Back` or `↩ Stay`. A dialogue tree ends with a "Goodbye"
-   choice.
+2. **No cancel button outside battle.** Each list ends with an explicit
+   opt-out slot, such as `↩ Close`, `↩ Back` or `↩ Stay`. A dialogue tree ends
+   with a "Goodbye" choice. **Battle exception:** `L` / `B` steps back one menu
+   layer (target → ring → action bar); the `↩ Back` slots stay for touch.
 3. **Toggle to close.** A menu closes with the same control that opened it:
-   `J`/`X` for the quick menu, and `I`/`Y`/≡ for the system Menu.
+   `J`/`X`/⚡ for the Quick Menu, and `I`/`Y`/≡ for the Deep Menu. Neither is
+   available in battle — items and abilities come from the `ITM` / `ABL` icons.
+4. **No control legends.** Menus, prompts and HUD show no "K Confirm"-style
+   helper text; continue prompts are a bare `▶` glyph (tappable on touch).
 
 The core rule is still:
 
@@ -61,19 +67,30 @@ The core rule is still:
   when you hold movement toward a climbable ledge for 0.15 s. It needs no
   button.
 
-### Quick menu (`InventoryDisplay`)
+### Quick Menu (`InventoryDisplay`)
 
 - Two stacked 3D rings. **Items** is the lower ring and **Abilities** is the
-  upper ring. Each ring ends with a `↩ Close` slot.
-- The abilities shown depend on the loop: field verbs while exploring, battle
-  verbs in battle. In dialogue, the ring shows Items only.
-- ◀ ▶ moves between slots, ▲ ▼ switches rings, and confirm uses the slot.
-- It freezes the world in the field. In battle, it reports a
-  `QuickMenuResult` back to `BattleSystem`.
+  upper ring. Each ring ends with a `↩ Close` (battle: `↩ Back`) slot.
+- **Static highlight:** one focus frame sits fixed in front of the player.
+  ◀ ▶ spins the active ring under it; ▲ ▼ slides the whole ring stack
+  vertically so the next tier passes through the frame.
+- Contents and order come from the **loadout** (`LoadoutConfig`, edited on the
+  Deep Menu LOADOUT card): the *field* loadout for the Quick Menu, the
+  *battle* loadout for the battle rings. Max 8 entries per ring.
+- Field (J / X / ⚡): freezes the world; abilities play the cast animation and
+  VFX after the ring closes. Dialogue: Items only.
+- Battle: opened only by `ITM` (Items ring) or `ABL` (Abilities ring), one tier
+  each; reports a `QuickMenuResult` back to `BattleSystem`. `L` / `B` returns
+  to the action bar.
 
 ### System Menu (`MenuSystem`)
 
-- Card carousel: **VITALS**, **COMBAT**, **ABILITIES** and **ACTIONS**.
+- Card carousel ("Deep Menu"): **VITALS**, **COMBAT**, **ABILITIES**, **LOADOUT** and **ACTIONS**.
+- **LOADOUT** (`LoadoutMenuCard`): LOOP row (Field ⇄ Battle), LIST row
+  (Items → Abilities → Equip), then entries. Confirm switches an entry on/off
+  (★, max 8). `⇅ ORDER` turns on reorder mode (confirm grabs, ▲ ▼ moves,
+  confirm drops); touch has ▲ ▼ buttons per row. EQUIP picks the weapon:
+  melee weapons dash in, ranged weapons fire from place.
 - ◀ ▶ switches cards, ▲ ▼ moves between rows inside a card, and confirm acts
   on the highlighted row.
 - **ABILITIES** shows a collapsible Loop › Category › ability tree. Confirm
@@ -96,8 +113,12 @@ The core rule is still:
   2. If the action needs a target and the group has more than one enemy,
      ◀ ▶ cycles through the enemies and a trailing `↩ Back` slot, then
      confirm.
-- `ITM` / `ABL` (or `J` / `X`) open the quick-menu rings. Choosing an ability
-  that targets an enemy leads into step 2.
+- `ITM` / `ABL` open the battle rings (battle loadout). Choosing an ability
+  that targets an enemy leads into step 2. `J`/`X` and `I`/`Y` do nothing.
+- `L` / `B` steps back: target select → the ABL ring (if the ability came from
+  it) or the action bar; ring → action bar.
+- Changing target (◀ ▶) sweeps the camera onto the new enemy and moves the
+  ground target marker.
 - Escape is a normal battle-bar action (`ESC`).
 
 ### Destination chooser (`ChoicePicker`)
@@ -118,11 +139,11 @@ The core rule is still:
 
 | Context | Keys |
 |---|---|
-| Navigation | `WASD` move · `Shift` run · `K` talk / confirm · `L` fight · `J` quick menu · `I` system Menu · `Enter` pause |
+| Navigation | `WASD` move · `Shift` run · `K` talk / confirm · `L` fight · `J` Quick Menu · `I` Deep Menu · `Enter` pause |
 | Quick menu | `A/D` slot · `W/S` ring · `K` use · `J` close |
 | System Menu | `A/D` card · `W/S` row · `K` select · `I` close |
 | Dialogue | `W/S` choice · `A/D` cluster NPC · `K` confirm / continue · `1-9` pick choice · `J` items ring |
-| Battle | `A/D` (or `W/S`) action → `K` → `A/D` target / `↩ Back` → `K` · `J` quick menu |
+| Battle | `A/D` (or `W/S`) action → `K` (ITM/ABL open a ring) → `A/D` target → `K` · `L` back one layer |
 | Item pickup | `K` continue |
 | Destination chooser | `A/D` choose · `K` confirm |
 
@@ -153,7 +174,7 @@ Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
 | Quick menu | ◀ ▶ slot · ▲ ▼ ring · `A` use · `X` close |
 | System Menu | ◀ ▶ card · ▲ ▼ row · `A` select · `Y` close |
 | Dialogue | ▲ ▼ choice · ◀ ▶ cluster NPC · `A` confirm |
-| Battle | ◀ ▶ action → `A` → ◀ ▶ target → `A` · `X` quick menu |
+| Battle | ◀ ▶ action → `A` (ITM/ABL open a ring) → ◀ ▶ target → `A` · `B` back one layer |
 
 `GamepadPlayerInput` provides:
 
@@ -163,7 +184,7 @@ Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
 
 ### Mobile touch
 
-- Navigation: tap ground to move · drag to look · `A` / `B` buttons · 🎒 quick
+- Navigation: tap ground to move · drag to look · `A` / `B` buttons · ⚡ quick
   menu · ≡ system Menu.
 - Quick menu: a 5-button bar (◀ ▼ Use ▲ ▶) with 44 px targets. You can also
   swipe horizontally for slots and vertically for rings.
@@ -205,7 +226,7 @@ Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
 - `InventoryDisplay`: ring bar and swipes
 - `MenuSystem`: card swipes and row taps
 - `DialogueManager` / `BattleSystem`: overlay taps
-- `main.ts`: `IC` (pause), ≡ and 🎒 (`toggleSystemMenu` / `toggleQuickMenu`)
+- `main.ts`: `IC` (pause), ≡ and ⚡ (`toggleSystemMenu` / `toggleQuickMenu`)
 
 ### Mouse flow
 
@@ -314,8 +335,9 @@ Whenever input changes, verify all of these:
 - `K` / `A` talks, continues dialogue, picks up items, and confirms battle
   actions and targets.
 - `L` / `B` starts a fight near an enemy.
-- `J` / `X` opens and closes the quick menu in the field, in dialogue (items
-  only) and in battle.
+- `J` / `X` / ⚡ opens and closes the Quick Menu in the field and in dialogue
+  (items only), and does nothing in battle. `I` / `Y` do nothing in battle.
+- In battle, `L` / `B` steps back target → ring → action bar.
 - `W` / `S` (▲ ▼) switches between the Items and Abilities rings.
 - `I` / `Y` / ≡ opens and closes the system Menu. The ABILITIES card tree
   expands with confirm.

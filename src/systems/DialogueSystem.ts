@@ -738,6 +738,11 @@ export class DialogueManager {
     }
 
     this.goToNode(tree.startNodeId)
+    // Flash the speaker label so the change of speaker reads alongside the camera sweep.
+    this.overlaySpeaker?.animate(
+      [{ transform: `translateX(${dir > 0 ? 18 : -18}px)`, opacity: 0.2 }, { transform: 'translateX(0)', opacity: 1 }],
+      { duration: 280, easing: 'ease-out' },
+    )
 
     traceInputCommand({
       source, target: 'dialogue',
@@ -935,17 +940,6 @@ export class DialogueManager {
     }
   }
 
-  private getContinueHintText(): string {
-    switch (this.inputMode) {
-      case 'touch':
-        return '[Tap to continue]'
-      case 'gamepad':
-        return '[Press A to continue]'
-      default:
-        return '[Press K to continue]'
-    }
-  }
-
   private getChoiceColor(tag: DialogueChoiceTag | undefined, highlighted: boolean): string {
     switch (tag) {
       case 'aggressive': return highlighted ? '#ff9d9d' : '#ff6b6b'
@@ -1071,8 +1065,7 @@ export class DialogueManager {
     if (this.overlayBox) this.overlayBox.style.display = 'none'
     if (this.overlaySpeaker) {
       if (this.clusterNpcIds.length > 1) {
-        const navHint = this.inputMode === 'touch' ? '' : this.inputMode === 'gamepad' ? ' (◀ D-Pad ▶)' : ' (◀ A/D ▶)'
-        this.overlaySpeaker.textContent = `◀ ${speaker} ▶  [${this.selectedClusterIndex + 1}/${this.clusterNpcIds.length}]${navHint}`
+        this.overlaySpeaker.textContent = `◀ ${speaker} ▶  [${this.selectedClusterIndex + 1}/${this.clusterNpcIds.length}]`
       } else {
         this.overlaySpeaker.textContent = speaker
       }
@@ -1157,21 +1150,22 @@ export class DialogueManager {
         this.overlayChoices!.appendChild(btn)
       }
       if (this.choicesVisible && choices.length === 0) {
-        const hint = document.createElement('div')
-        hint.textContent = this.getContinueHintText()
-        hint.style.cssText = 'color:#b9d0d8;font-size:13px;margin-top:4px;text-shadow:0 0 12px rgba(0,0,0,0.85);'
+        // Bare "continue" glyph (no control legend) — tappable on touch.
+        const cont = document.createElement('div')
+        cont.textContent = '▶'
+        cont.style.cssText = 'color:#b9d0d8;font-size:16px;margin-top:4px;text-shadow:0 0 12px rgba(0,0,0,0.85);'
         if (this.isTouchInputMode()) {
-          hint.style.pointerEvents = 'auto'
-          hint.style.cursor = 'pointer'
-          hint.style.padding = '12px 24px'
-          hint.style.touchAction = 'manipulation'
-          hint.addEventListener('touchend', (e) => {
+          cont.style.pointerEvents = 'auto'
+          cont.style.cursor = 'pointer'
+          cont.style.padding = '12px 24px'
+          cont.style.touchAction = 'manipulation'
+          cont.addEventListener('touchend', (e) => {
             e.preventDefault()
             e.stopPropagation()
             this.endDialogue()
           })
         }
-        this.overlayChoices.appendChild(hint)
+        this.overlayChoices.appendChild(cont)
       }
     }
     this.updateContinueIndicator()
