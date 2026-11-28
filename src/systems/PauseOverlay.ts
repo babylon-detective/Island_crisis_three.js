@@ -1,6 +1,8 @@
 /**
- * PauseOverlay - DOM-based pause menu overlay with keyboard and gamepad support
+ * PauseOverlay - DOM-based pause menu overlay with keyboard and gamepad support.
+ * Options: RESUME · CONTROL GUIDE (device-aware manual, see ControlGuide) · HUB.
  */
+import { ControlGuide, type GuideDevice } from './ControlGuide'
 
 export interface PauseOption {
   label: string;
@@ -18,6 +20,10 @@ export class PauseOverlay {
   private readonly NAV_COOLDOWN = 150; // ms between navigation inputs
   private onHideCallback: HideCallback | null = null;
   private startButtonReleased: boolean = false; // Guard: Start must be released before overlay acts on it
+  private guide = new ControlGuide();
+  private device: GuideDevice = 'keyboard';
+  /** After the guide closes, ignore A / B / Start until released (the B that closed it must not resume). */
+  private waitPadRelease = false;
 
   constructor() {
     this.options = [
@@ -26,12 +32,32 @@ export class PauseOverlay {
         action: () => this.hide()
       },
       {
+        label: 'CONTROL GUIDE',
+        action: () => this.openGuide()
+      },
+      {
         label: 'HUB',
         action: () => {
           window.location.href = 'https://www.dreamdealer.dev';
         }
       }
     ];
+  }
+
+  /** Live input device from main.ts — the Control Guide shows that device's controls. */
+  setInputMode(mode: 'keyboard' | 'mouse' | 'gamepad' | 'touch'): void {
+    this.device = mode === 'mouse' ? 'keyboard' : mode;
+    this.guide.setDevice(this.device);
+  }
+
+  private openGuide(): void {
+    if (this.guide.isOpen()) return;
+    if (this.container) this.container.style.visibility = 'hidden';
+    this.guide.open(this.device, () => {
+      this.waitPadRelease = true;
+      this.lastNavTime = performance.now();
+      if (this.container) this.container.style.visibility = 'visible';
+    });
   }
 
   /**
@@ -53,6 +79,7 @@ export class PauseOverlay {
   }
 
   hide(): void {
+    if (this.guide.isOpen()) this.guide.close();
     this.stopInputPolling();
     
     if (this.container && this.container.parentNode) {
@@ -220,6 +247,7 @@ export class PauseOverlay {
 
   private handleKeyDown = (event: KeyboardEvent): void => {
     if (!this.container) return;
+    if (this.guide.isOpen()) return; // the guide owns the keyboard while open
 
     // Stop propagation so main.ts keyboard handlers don't also fire
     event.stopPropagation();
@@ -258,8 +286,19 @@ export class PauseOverlay {
   private pollGamepad(): void {
     const gamepads = navigator.getGamepads();
     
+    if (this.guide.isOpen()) {
+      const pad = Array.from(gamepads).find(g => !!g);
+      if (pad) this.guide.pollGamepad(pad);
+      return;
+    }
+
     for (const gamepad of gamepads) {
       if (!gamepad) continue;
+
+      if (this.waitPadRelease) {
+        if (gamepad.buttons[0]?.pressed || gamepad.buttons[1]?.pressed || gamepad.buttons[9]?.pressed) continue;
+        this.waitPadRelease = false;
+      }
 
       const now = performance.now();
       if (now - this.lastNavTime < this.NAV_COOLDOWN) continue;

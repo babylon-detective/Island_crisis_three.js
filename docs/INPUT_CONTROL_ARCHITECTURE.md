@@ -78,7 +78,12 @@ The core rule is still:
   Deep Menu LOADOUT card): the *field* loadout for the Quick Menu, the
   *battle* loadout for the battle rings. Max 8 entries per ring.
 - Field (J / X / ⚡): freezes the world; abilities play the cast animation and
-  VFX after the ring closes. Dialogue: Items only.
+  VFX after the ring closes.
+- Dialogue (J / X / ⚡): Items + Abilities (field loadout). The ring is placed in
+  the dialogue shot at half size, with the highlighted slot between the camera
+  and the NPC, slightly below eye level.
+- Camera clearance: any non-highlighted slot near the lens or on the camera's
+  side of the ring centre fades out, so nothing eclipses the view.
 - Battle: opened only by `ITM` (Items ring) or `ABL` (Abilities ring), one tier
   each; reports a `QuickMenuResult` back to `BattleSystem`. `L` / `B` returns
   to the action bar.
@@ -98,6 +103,21 @@ The core rule is still:
   field expressions.
 - **ACTIONS**: confirm grabs a battle-bar action, ▲ ▼ moves it, and confirm
   drops it. The last row is `RESET ORDER`.
+
+### Pause menu (`PauseOverlay`) and Control Guide (`ControlGuide`)
+
+- Options: **RESUME · CONTROL GUIDE · HUB**.
+- **CONTROL GUIDE** opens a full-screen, scrollable manual of every control
+  combination for the device in use: Keyboard & Mouse, Gamepad or Touch. The
+  tab follows the live input device (main.ts → `PauseOverlay.setInputMode`, and
+  any key / pad input / touch inside the guide); tabs can also be picked by hand.
+- Exit: ✕ (header) or CLOSE (footer, thumb reach) · `Esc` / `Backspace` ·
+  gamepad `B`. Returns to the Pause menu; the `B` that closed it is ignored
+  until released so it doesn't also resume.
+- Inside the guide: ↑ ↓ / W S / stick / D-pad ▲ ▼ scroll · ← → / A D / Q E /
+  LB RB / D-pad ◀ ▶ switch device tab.
+- The guide's content lives in `ControlGuide.ts` (`GUIDE`) — update it with this
+  document whenever a binding changes.
 
 ### Dialogue modal state
 
@@ -336,7 +356,7 @@ Whenever input changes, verify all of these:
   actions and targets.
 - `L` / `B` starts a fight near an enemy.
 - `J` / `X` / ⚡ opens and closes the Quick Menu in the field and in dialogue
-  (items only), and does nothing in battle. `I` / `Y` do nothing in battle.
+  (items + abilities, ring visible in the dialogue shot), and does nothing in battle. `I` / `Y` do nothing in battle.
 - In battle, `L` / `B` steps back target → ring → action bar.
 - `W` / `S` (▲ ▼) switches between the Items and Abilities rings.
 - `I` / `Y` / ≡ opens and closes the system Menu. The ABILITIES card tree

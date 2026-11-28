@@ -2460,6 +2460,7 @@ class IntegratedThreeJSApp {
       this.soundSystem.playUISfx('confirm')
     } else {
       // Show pause overlay and pause the game
+      this.pauseOverlay.setInputMode(this.activeInputMode)
       this.pauseOverlay.show()
       this.pauseManager.setPaused(true)
       this.soundSystem.pauseAreaMusic(0.5)
@@ -3751,7 +3752,7 @@ void main() {
   /**
    * J / gamepad X — the Quick Menu ring (Items + Abilities tiers). The same
    * control opens and closes it; there is no cancel button.
-   * Field → 'navigation' ring · dialogue → 'dialogue' ring (items only).
+   * Field → 'navigation' ring · dialogue → 'dialogue' ring (items + abilities, placed in the dialogue shot).
    * Not available in battle: items and abilities come from the ITM / ABL action icons.
    */
   private toggleQuickMenu(source: 'keyboard' | 'gamepad' | 'touch'): boolean {
@@ -3873,6 +3874,7 @@ void main() {
     this.battleSystem?.setInputMode(mode)
     this.inventoryDisplay?.setInputMode(mode)
     this.menuSystem?.setInputMode(mode)
+    this.pauseOverlay.setInputMode(mode)
     this.itemPickupSystem?.setInputMode(mode)
     this.refreshMobileControlState()
   }

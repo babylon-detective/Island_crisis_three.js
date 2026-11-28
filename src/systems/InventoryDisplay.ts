@@ -15,7 +15,9 @@
  *
  * Opened by:
  *   field     → J / gamepad X / ⚡ (main.ts) — 'navigation' mode
- *   dialogue  → J during a conversation — items only
+ *   dialogue  → J during a conversation — Items + Abilities (field loadout). The
+ *               ring is anchored in the dialogue shot: half size, with the
+ *               highlighted slot on the line between the camera and the NPC.
  *   battle    → the ITM / ABL action icons (BattleSystem) — one tier only;
  *               L / gamepad B / touch B steps back to the action bar.
  */
@@ -105,6 +107,10 @@ const RING_RADIUS = 2.0
 const FOCUS_Y = 1.25
 /** Vertical distance between stacked rings. */
 const TIER_SPACING = 1.15
+/** Dialogue: ring scale, and where the highlight sits along the camera → NPC view line. */
+const DIALOGUE_RING_SCALE = 0.5
+const DIALOGUE_FOCUS_DIST = 1.5   // metres in front of the dialogue camera (NPC is ~3.5 m away)
+const DIALOGUE_FOCUS_DROP = 0.25  // metres below the view line (keeps the NPC's face clear)
 /**
  * Camera-clearance fade: slots on the camera's side of the player (the back of
  * the ring in close shots such as battle 'playerCloseUp') fade out so they never
@@ -245,17 +251,18 @@ export class InventoryDisplay {
     this.pendingResult = { type: 'none' }
     this.soundSystem?.playUISfx('menuOpen')
 
-    if (mode === 'battle' || mode === 'dialogue') this.cameraManager.battleCutTo('playerCloseUp')
+    if (mode === 'battle') this.cameraManager.battleCutTo('playerCloseUp')
 
     this.frontYaw = this.playerController.getFacingYaw()
     this.root = new THREE.Group()
     this.root.position.copy(this.playerController.getPosition())
     this.root.position.y += 0.05
+    if (mode === 'dialogue') this.anchorInDialogueShot(this.root)
     this.scene.add(this.root)
     this.stack = new THREE.Group()
     this.root.add(this.stack)
 
-    let tiers: QuickMenuTier[] = mode === 'dialogue' || !this.abilitySource ? ['items'] : ['items', 'abilities']
+    let tiers: QuickMenuTier[] = !this.abilitySource ? ['items'] : ['items', 'abilities']
     if (options.tiers?.length) tiers = tiers.filter(t => options.tiers!.includes(t))
     if (tiers.length === 0) tiers = ['items']
     this.rings = tiers.map((t, i) => this.createRing(t, i))
@@ -318,6 +325,28 @@ export class InventoryDisplay {
     onResult?.(result)
     onClose?.()
     console.log('⚡ Quick menu closed')
+  }
+
+  /**
+   * Dialogue: the player is behind the dialogue camera, so the ring is placed in
+   * the shot instead — scaled down, its front (highlight) slot on the camera →
+   * NPC view line, and the rest of the ring extending away from the camera.
+   */
+  private anchorInDialogueShot(root: THREE.Group): void {
+    const cam = this.cameraManager.getCamera()
+    const camPos = cam.getWorldPosition(new THREE.Vector3())
+    const dir = cam.getWorldDirection(new THREE.Vector3())
+    const flat = new THREE.Vector3(dir.x, 0, dir.z)
+    if (flat.lengthSq() < 1e-6) flat.set(0, 0, -1)
+    flat.normalize()
+    const s = DIALOGUE_RING_SCALE
+    const focus = camPos.clone().addScaledVector(dir, DIALOGUE_FOCUS_DIST)
+    focus.y -= DIALOGUE_FOCUS_DROP
+    // Front slot faces back toward the camera.
+    this.frontYaw = Math.atan2(-flat.x, -flat.z)
+    root.scale.setScalar(s)
+    root.position.copy(focus).addScaledVector(flat, RING_RADIUS * s)
+    root.position.y = focus.y - FOCUS_Y * s
   }
 
   /** Spin slot objects, ease rings toward their selection and the stack toward the focus frame. */
@@ -757,18 +786,21 @@ export class InventoryDisplay {
     if (!this.root) return
     const cam = this.cameraManager.getCamera()
     const camPos = cam.getWorldPosition(this.tmpCam)
-    const center = this.tmpCenter.copy(this.root.position)
-    center.y += FOCUS_Y
+    // Ring centre at focus height, in world space (root may be scaled in dialogue).
+    const center = this.root.localToWorld(this.tmpCenter.set(0, FOCUS_Y, 0))
     const playerDist = camPos.distanceTo(center)
+    const s = this.root.scale.x
+    const hideDist = CAMERA_HIDE_DIST * s
+    const clearDist = CAMERA_CLEAR_DIST * s
     const fade = (obj: THREE.Object3D): void => {
       const base = (obj.userData.baseOpacity as number | undefined) ?? 1
       let vis = 1
       if (!obj.userData.selected) {
         const d = obj.getWorldPosition(this.tmpObj).distanceTo(camPos)
         // Too close to the lens
-        vis = THREE.MathUtils.smoothstep(d, CAMERA_HIDE_DIST, CAMERA_CLEAR_DIST)
-        // On the camera's side of the player: fade by how far in front of the player it is
-        const ahead = (playerDist - d) / RING_RADIUS
+        vis = THREE.MathUtils.smoothstep(d, hideDist, clearDist)
+        // On the camera's side of the ring centre: fade by how far toward the camera it is
+        const ahead = (playerDist - d) / (RING_RADIUS * s)
         if (ahead > 0) vis = Math.min(vis, 1 - THREE.MathUtils.smoothstep(ahead, 0.15, 0.6))
       }
       const mat = (obj as THREE.Mesh | THREE.Sprite).material as THREE.Material | undefined

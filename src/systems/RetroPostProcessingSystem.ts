@@ -23,7 +23,7 @@ export class RetroPostProcessingSystem {
     colorLevels: 8.0,      // Number of color quantization levels (4-16 typical)
     ditheringEnabled: true,
     ditherAmount: 0.3,     // Dithering intensity (0.0-1.0)
-    contrast: 1.2,         // Contrast boost
+    contrast: 1.1,         // Contrast boost (kept mild — the tonal curve below sets the final range)
     saturation: 1.1,       // Saturation boost
     resolutionScale: 0.75, // Downsample resolution (0.5 = half res, 1.0 = full)
     // Edge detection settings
@@ -32,12 +32,14 @@ export class RetroPostProcessingSystem {
     edgeColor: new THREE.Color(0x000000), // Edge color (default black)
     depthEdgeThreshold: 0.01,   // Depth edge sensitivity (0.0 = off)
     normalEdgeThreshold: 0.3,   // Normal edge sensitivity (0.0 = off)
-    // Tonal range: large light/dark masses are held inside [blackFloor, whiteCeiling];
-    // only local accents (highlights, core shadow lines) reach pure black/white.
-    blackFloor: 0.07,
-    whiteCeiling: 0.9,
-    accentThreshold: 0.18,      // Luminance gap vs. neighbourhood that counts as an accent
-    accentRadius: 6.0           // Neighbourhood radius in render-target pixels
+    // Tonal range: large light/dark masses are held inside [blackFloor, whiteCeiling]
+    // on a soft toe/shoulder curve (hue preserved). Only local accents reach the
+    // extremes, and only in their own direction: a highlight (brighter than its
+    // neighbourhood) may reach pure white, a core shadow (darker) pure black.
+    blackFloor: 0.08,
+    whiteCeiling: 0.88,
+    accentThreshold: 0.22,      // Luminance gap vs. neighbourhood that counts as an accent
+    accentRadius: 3.0           // Neighbourhood radius in render-target pixels (small = thin accents)
   }
   
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
@@ -129,6 +131,16 @@ export class RetroPostProcessingSystem {
         return bayer[y * 4 + x];
       }
       
+      // Soft toe/shoulder tone curve: luminance mapped into [lo, hi], easing into
+      // both limits; chroma preserved by scaling rgb, channels capped at hi.
+      vec3 toneRange(vec3 c, float lo, float hi) {
+        float l = clamp(dot(c, LUMA), 0.0, 1.0);
+        float curve = mix(l, l * l * (3.0 - 2.0 * l), 0.5);
+        float target = mix(lo, hi, curve);
+        vec3 scaled = l > 1e-4 ? c * (target / l) : vec3(target);
+        return clamp(scaled, vec3(0.0), vec3(hi));
+      }
+
       // Quantize/posterize color
       vec3 quantizeColor(vec3 color, float levels) {
         return floor(color * levels) / levels;
@@ -168,12 +180,16 @@ export class RetroPostProcessingSystem {
         // Clamp to valid range
         color.rgb = clamp(color.rgb, 0.0, 1.0);
         
-        // Tonal range: compress masses, let pixels that pop from their surroundings keep full range
+        // Tonal range: masses stay inside [floor, ceiling]; accents may open the range
+        // only on their own side — highlights toward white, core shadows toward black.
         float meanLuma = localMeanLuma(pixelatedUv, uAccentRadius / uResolution);
         float diff = srcLuma - meanLuma;
-        float accent = smoothstep(uAccentThreshold, uAccentThreshold * 2.0, abs(diff));
-        vec3 massColor = mix(vec3(uBlackFloor), vec3(uWhiteCeiling), color.rgb);
-        color.rgb = mix(massColor, color.rgb, accent);
+        float highlight = smoothstep(uAccentThreshold, uAccentThreshold * 2.0, diff);
+        float coreShadow = smoothstep(uAccentThreshold, uAccentThreshold * 2.0, -diff);
+        vec3 graded = color.rgb;
+        color.rgb = toneRange(graded, uBlackFloor, uWhiteCeiling);
+        color.rgb = mix(color.rgb, toneRange(graded, uBlackFloor, 1.0), highlight);
+        color.rgb = mix(color.rgb, toneRange(graded, 0.0, uWhiteCeiling), coreShadow);
         
         gl_FragColor = color;
       }

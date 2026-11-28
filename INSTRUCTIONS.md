@@ -59,11 +59,11 @@ that opened it. In battle, `L` / `B` steps back one menu layer.
 |---|---|---|---|
 | **K** | **A** | A button / tap item | Universal confirm: talk, continue, pick up, use highlighted entry |
 | **L** | **B** | B button | Fight (start a battle near an enemy) · in battle: back one layer |
-| **J** | **X** | ⚡ | Toggle **Quick Menu**: Items ring + Abilities ring (field, dialogue; not battle) |
+| **J** | **X** | ⚡ | Toggle **Quick Menu**: Items ring + Abilities ring (field and dialogue; not battle) |
 | **I** | **Y** | ≡ | Toggle **Deep Menu** (VITALS · COMBAT · ABILITIES · LOADOUT · ACTIONS cards; not battle) |
 | **A / D**, ← → | ◀ ▶ | swipe / ◀ ▶ | Move highlight: ring slot, Menu card, battle action or target |
 | **W / S**, ↑ ↓ | ▲ ▼ | swipe / ▲ ▼ | Switch ring tier, Menu row, dialogue choice |
-| **Enter** | **Start** | IC button | Pause |
+| **Enter** | **Start** | IC button | Pause (RESUME · CONTROL GUIDE · HUB) — the Control Guide shows every control for the device you're using |
 | hold toward ledge | hold toward ledge | hold toward ledge | Auto-climb |
 
 **Battle:** use ◀ ▶ to pick an action and press confirm. `ITM` / `ABL` open the
