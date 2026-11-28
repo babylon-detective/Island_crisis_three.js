@@ -56,7 +56,6 @@ export interface AnimStateParams {
   isSprinting: boolean
   isAttacking: boolean
   isDead: boolean
-  isCrouching: boolean
   movementX: number
   movementZ: number
   isSwimming?: boolean
@@ -109,7 +108,6 @@ export class AnimationStateMachine {
     isRunning: false,
     isAttacking: false,
     isDead: false,
-    isCrouching: false,
     movementX: 0,
     movementZ: 0,
   }
@@ -356,8 +354,6 @@ export function createPlayerStateMachineConfig(
     { name: 'land',           clipName: 'land',  autoTransition: true, nextState: 'idle', crossfadeDuration: 0.1 },
     { name: 'attack',         clipName: 'attack', autoTransition: true, nextState: 'idle', crossfadeDuration: 0.15 },
     { name: 'death',          clipName: 'death' },
-    { name: 'crouch_idle',    clipName: 'crouch_idle' },
-    { name: 'crouch_walk',    clipName: 'crouch_walk' },
     { name: 'swim',           clipName: 'swim' },
     { name: 'swim_idle',      clipName: 'swim_idle' },
     { name: 'push',           clipName: 'push',  crossfadeDuration: 0.2 },
@@ -395,12 +391,8 @@ export function createPlayerStateMachineConfig(
     // Land — only from fall
     { from: 'fall', to: 'land',        condition: () => p().isGrounded, priority: 75 },
 
-    // Crouch
-    { from: '*', to: 'crouch_walk',    condition: () => p().isCrouching && p().speed > 0.5 && p().isGrounded, priority: 55 },
-    { from: '*', to: 'crouch_idle',    condition: () => p().isCrouching && p().speed <= 0.5 && p().isGrounded, priority: 50 },
-
     // Pushing against a wall / steep face (overrides locomotion)
-    { from: '*', to: 'push',           condition: () => !!p().isPushing && p().isGrounded && !p().isCrouching, priority: 47 },
+    { from: '*', to: 'push',           condition: () => !!p().isPushing && p().isGrounded, priority: 47 },
 
     // Locomotion — thresholds tuned for walkSpeed=1.4, runSpeed=5.0, sprintSpeed=8.5
     { from: '*', to: 'sprint',         condition: () => p().isSprinting && p().speed > 0.5 && p().isGrounded, priority: 45 },
@@ -408,7 +400,7 @@ export function createPlayerStateMachineConfig(
     { from: '*', to: 'walk',           condition: () => p().speed > 0.2 && !p().isRunning && !p().isSprinting && p().isGrounded, priority: 30 },
 
     // Idle — lowest priority, fallback
-    { from: '*', to: 'idle',           condition: () => p().speed <= 0.2 && p().isGrounded && !p().isCrouching, priority: 0 },
+    { from: '*', to: 'idle',           condition: () => p().speed <= 0.2 && p().isGrounded, priority: 0 },
   ]
 
   return {

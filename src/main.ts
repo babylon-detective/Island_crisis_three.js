@@ -1596,7 +1596,6 @@ class IntegratedThreeJSApp {
       isSprinting: isSprinting && isMoving,
       isAttacking: false,
       isDead: false,
-      isCrouching: false,
       movementX: velocity.x,
       movementZ: velocity.z,
     }
@@ -3027,14 +3026,6 @@ void main() {
             ;(window as any).toggleDebug()
           }
           break
-        case ' ':
-          event.preventDefault()
-          if (this.animationSystem.getAnimationCount() > 0) {
-            this.animationSystem.stop()
-          } else {
-            this.animationSystem.start()
-          }
-          break
         case 'p':
           if (this.playerController) {
             const poseName = this.playerController.cyclePose()
@@ -3720,7 +3711,6 @@ void main() {
       input.jump ||
       input.run ||
       input.action ||
-      input.cameraMode ||
       input.menu ||
       input.confirmPressed ||
       input.fightPressed ||
@@ -3738,7 +3728,6 @@ void main() {
       jump: false,
       run: false,
       action: false,
-      cameraMode: false,
       menu: false,
       confirmPressed: false,
       fightPressed: false,
@@ -4013,9 +4002,7 @@ void main() {
         a: inputState.left,
         s: inputState.backward,
         d: inputState.right,
-        space: inputState.jump,
-        shift: inputState.run,
-        c: inputState.camera
+        shift: inputState.run
       },
       mouse: {
         x: inputState.mouseX || 0,

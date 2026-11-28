@@ -77,7 +77,6 @@ export interface PlayerInput {
   confirm: boolean  // J key — contextual confirm (talk / select) without jumping
   attack: boolean
   run: boolean
-  camera: boolean // 'C' key for camera mode switching
   // Analog input for gamepad (0-1 values)
   analogMovement?: THREE.Vector2
   analogCamera?: THREE.Vector2
@@ -221,7 +220,6 @@ export class PlayerController {
     jump: boolean
     run: boolean
     action: boolean
-    cameraMode: boolean
     menu: boolean
   } = {
     movement: new THREE.Vector2(),
@@ -229,7 +227,6 @@ export class PlayerController {
     jump: false,
     run: false,
     action: false,
-    cameraMode: false,
     menu: false
   }
   
@@ -294,8 +291,7 @@ export class PlayerController {
       jump: false,
       confirm: false,
       attack: false,
-      run: false,
-      camera: false
+      run: false
     }
     
     // Bind input handlers
@@ -564,7 +560,6 @@ export class PlayerController {
     this.input.confirm = keyConfirm || this.gamepadInput.jump || this.virtualJumpPressed
     this.input.attack = keyAttack || this.gamepadInput.action || this.virtualAttackPressed
     this.input.run = keyRun || this.gamepadInput.run || touchRun
-    this.input.camera = this.gamepadInput.cameraMode
     
     // Store analog values for smooth movement (gamepad only).
     if (this.gamepadInput.movement.length() > 0.1) {
@@ -986,7 +981,6 @@ export class PlayerController {
       jump: input.jump,
       run: input.run,
       action: input.action,
-      cameraMode: input.cameraMode,
       menu: input.menu
     }
     
@@ -2020,7 +2014,6 @@ export class PlayerController {
       jump: this.input.jump,
       attack: this.input.attack,
       run: this.input.run,
-      camera: this.input.camera,
       mouseX: 0, // Mouse input would need to be tracked separately
       mouseY: 0,
       mouseLeft: false,

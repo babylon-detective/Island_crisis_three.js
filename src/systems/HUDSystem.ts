@@ -19,9 +19,7 @@ export interface HUDData {
     a: boolean
     s: boolean
     d: boolean
-    space: boolean
     shift: boolean
-    c: boolean // Camera mode switching
   }
   mouse: {
     x: number
@@ -417,13 +415,7 @@ export class HUDSystem {
       ].join('')
       this.updateElement('keys-wasd', wasd, this.hasActiveKeys() ? 'active' : '')
       
-      const other = [
-        this.data.keys.space ? 'SP' : '--',
-        this.data.keys.shift ? 'SH' : '--',
-        this.data.keys.c ? 'C' : '-'
-      ].join(' ')
-      this.updateElement('keys-other', other, 
-        (this.data.keys.space || this.data.keys.shift || this.data.keys.c) ? 'active' : '')
+      this.updateElement('keys-other', this.data.keys.shift ? 'SH' : '--', this.data.keys.shift ? 'active' : '')
     }
     
     if (this.data.mouse) {

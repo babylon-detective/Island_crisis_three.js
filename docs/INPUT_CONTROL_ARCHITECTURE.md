@@ -30,7 +30,6 @@ not tied to one feature. It means the same thing everywhere:
 | **Back one layer** (battle only) | `L` | `B` | `↩ Back` slot |
 | **System Menu** toggle (cards) | `I` | `Y` | ≡ |
 | Pause | `Enter` | `Start` | `IC` start button |
-| Camera mode | — | `R3` | — |
 
 The keyboard cluster **J I K L always mirrors the gamepad face buttons X Y A B**.
 `M`, `Q`, `R` and gamepad `Select` / `RB` are no longer bound.
@@ -190,7 +189,7 @@ Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
 
 | Context | Buttons |
 |---|---|
-| Navigation | Left stick move · right stick look · `A` talk / confirm · `B` fight · `X` quick menu · `Y` system Menu · `R3` camera · `Start` pause |
+| Navigation | Left stick move · right stick look · `A` talk / confirm · `B` fight · `X` quick menu · `Y` system Menu · `Start` pause (no jump / crouch / camera buttons — jumping, climbing, pushing and swimming are automatic) |
 | Quick menu | ◀ ▶ slot · ▲ ▼ ring · `A` use · `X` close |
 | System Menu | ◀ ▶ card · ▲ ▼ row · `A` select · `Y` close |
 | Dialogue | ▲ ▼ choice · ◀ ▶ cluster NPC · `A` confirm |

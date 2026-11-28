@@ -50,7 +50,6 @@ export interface GamepadPlayerInput {
   run: boolean
   /** Held B — fight (keyboard L). */
   action: boolean
-  cameraMode: boolean
   /** Start — pause. */
   menu: boolean
   /** A — universal confirm (keyboard K). */
@@ -348,18 +347,16 @@ class GamepadInputHandler extends BaseInputHandler {
     const fightPressed = this.wasButtonPressed('b', gamepad)
     const quickMenuPressed = this.wasButtonPressed('x', gamepad)
     const systemMenuPressed = this.wasButtonPressed('y', gamepad)
-    const cameraMode = this.wasButtonPressed('rs', gamepad) // Right stick (R3) to toggle camera (like C key)
     const menu = this.wasButtonPressed('start', gamepad) // Start button for menu/pause
     const navigateY = this.getDiscreteNavigateY(gamepad)
     const navigateX = this.getDiscreteNavigateX(gamepad)
 
-    if (confirmPressed || fightPressed || quickMenuPressed || systemMenuPressed || cameraMode || menu || navigateY !== 0 || navigateX !== 0) {
+    if (confirmPressed || fightPressed || quickMenuPressed || systemMenuPressed || menu || navigateY !== 0 || navigateX !== 0) {
       const commands: string[] = []
       if (confirmPressed) commands.push('confirm')
       if (fightPressed) commands.push('fight')
       if (quickMenuPressed) commands.push('quick-menu')
       if (systemMenuPressed) commands.push('system-menu')
-      if (cameraMode) commands.push('camera-mode')
       if (menu) commands.push('menu')
       if (navigateY > 0) commands.push('navigate-up')
       if (navigateY < 0) commands.push('navigate-down')
@@ -383,7 +380,6 @@ class GamepadInputHandler extends BaseInputHandler {
         jump,
         run,
         action,
-        cameraMode,
         menu,
         confirmPressed,
         fightPressed,

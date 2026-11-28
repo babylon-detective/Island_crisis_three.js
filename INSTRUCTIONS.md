@@ -23,30 +23,38 @@ character, animation, collision, and shader pipelines.
 
 ## Controls
 
-### Camera Modes
+### Camera
 
-| Key | Action |
+The gameplay camera is a single third-person follow camera; there is no
+camera-cycle button (`C` / gamepad `R3` are not bound) and no scroll zoom.
+Mouse (pointer lock — click the canvas, `Esc` releases), the right stick or a
+touch drag rotate it. Free View is a debug-only camera reachable from the
+browser console (`switchCamera('freeview')`).
+
+### Player Movement
+
+| Input | Action |
 |-----|--------|
-| **C** | Cycle gameplay cameras (Third-person ↔ Shoulder) |
-| **F** | Toggle FREE VIEW debug camera (keyboard only, not in gameplay cycle) |
-| **Mouse drag** | Rotate camera (free view mode) |
-| **Scroll / Pinch** | Zoom |
-| **Gamepad R3** | Cycle gameplay cameras (same as C key) |
-| **Mobile 📷** | Cycle gameplay cameras (touch button) |
+| **W / A / S / D** · left stick · tap ground | Move |
+| **Mouse** · right stick · drag | Look around |
+| **Shift** · gamepad **L3** · double-tap + hold | Run (hold) |
 
-Free View is a debug-only camera for inspecting the scene. It is not part of
-the gameplay camera cycle and is only accessible via the **F** key on a keyboard
-or through the debug console (`switchCamera('freeview')`).
+### Automatic (contextual) moves
 
-### Player Movement (Player Camera modes)
+There is **no jump, crouch or climb button** — the controller reacts to the
+terrain on its own (`PlayerController`):
 
-| Key | Action |
-|-----|--------|
-| **W / A / S / D** | Move forward / left / backward / right |
-| **Mouse** | Look around (click canvas to capture) |
-| **Space** | Jump |
-| **Shift** | Run (hold) |
-| **Ctrl** | Crouch (hold) |
+| Situation | What happens |
+|---|---|
+| Running toward a drop of more than ~1 m | Auto-jump (leap) across it |
+| Running for ~3 s | Run turns into a sprint |
+| Holding movement toward a climbable ledge (~0.15 s) | Auto-climb |
+| Walking into a wall / heavy object | Push animation; you slide along walls instead of climbing them |
+| Walking into deep water | Swim; walking out onto land stands you up |
+| Walking off a ledge | Fall and land automatically |
+| Near a person / enemy / item | TALK / FIGHT / `!` prompt — confirm (`K` / `A` / tap) or fight (`L` / `B` / tap) |
+
+The `crouch_idle` / `crouch_walk` clips are still registered (browsable in the animation browser) but have no state-machine states.
 
 ### Unified controls (menus, talk, battle)
 
@@ -328,8 +336,6 @@ Higher priority wins when multiple conditions are true simultaneously.
 | `land` | `land` | yes | `idle` | 0.1s |
 | `attack` | `attack` | yes | `idle` | 0.15s |
 | `death` | `death` | | | |
-| `crouch_idle` | `crouch_idle` | | | |
-| `crouch_walk` | `crouch_walk` | | | |
 
 #### Transitions (descending priority)
 
@@ -341,11 +347,9 @@ Higher priority wins when multiple conditions are true simultaneously.
 | 80 | `idle/walk/run` | `jump` | `isJumping` |
 | 75 | `fall` | `land` | `isGrounded` |
 | 70 | `idle/walk/run` | `fall` | `isFalling && !isGrounded` |
-| 55 | `*` | `crouch_walk` | `isCrouching && speed > 0.5 && isGrounded` |
-| 50 | `*` | `crouch_idle` | `isCrouching && speed ≤ 0.5 && isGrounded` |
 | 40 | `*` | `run` | `isRunning && speed > 0.5 && isGrounded` |
 | 30 | `*` | `walk` | `speed > 0.2 && !isRunning && isGrounded` |
-| 0 | `*` | `idle` | `speed ≤ 0.2 && isGrounded && !isCrouching` |
+| 0 | `*` | `idle` | `speed ≤ 0.2 && isGrounded` |
 
 #### Parameter Thresholds (tuned for walkSpeed 1.4 / runSpeed 5.0)
 
