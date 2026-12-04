@@ -104,6 +104,20 @@ disabled so it doesn't override manual clip selection.
 | **P** | Print performance stats |
 | **`#debug`** in URL | Enable debug GUI on load |
 
+### Moon cycle & battle music
+
+The moon icon at the top center of the screen shows the island's moon. It advances one phase every **48 footsteps**, in the order new → waxing → full → waning. One pass through all four is one **rotation**.
+
+The four pips under the icon show your place in the rotation. The current pip fills as you walk.
+
+The phase picks the battle theme:
+- the loops are in `public/music/moonbattle-loops/moonbattle-<phase>.ogg`;
+- each has an `.m4a` copy for browsers that can't play Ogg Opus.
+
+At the start of each rotation there's a 15 % chance that its full moon becomes an **eclipse**, which has its own theme. After 7 rotations in a row without an eclipse, the next one is forced, so one happens at least once every 8 rotations.
+
+The state is saved in localStorage under `island-crisis.moon_v1`. The code is in `src/systems/MoonCycle.ts`, `src/systems/MoonPhaseHUD.ts` and `SoundSystem.startBattleTheme(phase)`.
+
 ---
 
 ## Environment Pipeline (Blender → Three.js)
@@ -213,7 +227,7 @@ Character .blend
 | Bone naming | `pelvis`, `spine_01`, `upperarm_l`, `thigh_r`, etc. |
 
 The character was originally rigged with Blender Rigify and then re-rigged
-using `scripts/rerig_to_ual_skeleton.py` to use the actual UAL skeleton from
+using `scripts/blender/characters/rerig_to_ual_skeleton.py` to use the actual UAL skeleton from
 `UAL1_Standard.glb`. This ensures 65/65 bone names match exactly, eliminating
 the need for runtime bone remapping.
 
@@ -643,6 +657,10 @@ Type `help()` in the browser console to see the full list. Key commands:
 | `disableCollisionLogging()` | Disable collision debug logs |
 | `enableAllLogging()` | Turn on all log modules |
 | `disableAllLogging()` | Turn off all log modules |
+| `moon()` | Show the moon state (phase, step, rotation, rotations since the last eclipse) |
+| `moon('eclipse')` / `moon('waxing')` … | Jump to a phase |
+| `moon(4)` | Advance 4 phases (one rotation) |
+| `moon('reset')` | Reset the moon cycle |
 
 ---
 
@@ -715,9 +733,20 @@ Levels: `ERROR`, `WARN`, `INFO`, `DEBUG`
 
 ---
 
+## Collision proxies
+
+Level collision comes from invisible `COL_<kind>_<source>` proxies (boxes, capsules,
+hulls, simplified meshes). They are generated in Blender from `Land Elements` by
+`scripts/blender/environments/level_01/sync_colliders.py` and carry `ic_*` metadata.
+At runtime, `ObjectLoader` builds a `CollisionWorld` from them. Ground is probed from
+the player's feet plus `maxStepHeight`, so interiors and upper floors work. See
+`scripts/blender/README.md` for the edit → sync → export loop.
+
 ## Blender Scripts
 
-Located in `scripts/`. Run inside Blender's scripting workspace.
+Located in `scripts/blender/`, which mirrors `public/models/`. The character rig scripts below are in
+`scripts/blender/characters/` and run inside Blender's scripting workspace. See
+`scripts/blender/README.md` for running scripts from the terminal via `run.py`.
 
 ### `rename_rigify_to_ual.py`
 

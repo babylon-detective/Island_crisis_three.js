@@ -53,6 +53,8 @@ import whisperingForestSpawns from './config/spawns/whispering_forest.json'
 import { PlayerStatsSystem } from './systems/PlayerStatsSystem'
 import { InventoryDisplay } from './systems/InventoryDisplay'
 import { SoundSystem } from './systems/SoundSystem'
+import { MoonCycle, type MoonPhase } from './systems/MoonCycle'
+import { MoonPhaseHUD } from './systems/MoonPhaseHUD'
 import { ClimbSystem } from './systems/ClimbSystem'
 import { WaterSystem } from './systems/WaterSystem'
 import { SHADERS, ShaderPath, LIGHTING_VERTEX_CHUNK, LIGHTING_FRAGMENT_CHUNK } from './shaderImports'
@@ -975,6 +977,9 @@ class IntegratedThreeJSApp {
   private playerStats: PlayerStatsSystem = new PlayerStatsSystem(30)
   private inventoryDisplay: InventoryDisplay | null = null
   private soundSystem: SoundSystem = new SoundSystem()
+  /** Moon phase (48 footsteps each) → battle theme + top-center icon. */
+  private moonCycle: MoonCycle = new MoonCycle()
+  private moonHUD: MoonPhaseHUD | null = null
   private climbSystem: ClimbSystem | null = null
 
   // Pause system
@@ -1125,6 +1130,19 @@ class IntegratedThreeJSApp {
       )
       // Wire audio so footstep SFX plays in-world
       if (this.soundSystem) this.playerController.setSoundSystem(this.soundSystem)
+      this.playerController.setStepListener(() => this.moonCycle.addStep())
+      this.moonHUD = new MoonPhaseHUD(this.moonCycle)
+      this.moonCycle.onChange(phase => {
+        console.log(`🌙 Moon: ${this.moonCycle.describe()}`)
+        void this.soundSystem.preloadBattleTheme(phase)
+      })
+      // Debug: moon() → state, moon('eclipse'|'new'|…) → jump, moon(+n) → advance n phases
+      ;(window as unknown as Record<string, unknown>).moon = (arg?: MoonPhase | number | 'reset') => {
+        if (arg === 'reset') this.moonCycle.reset()
+        else if (typeof arg === 'number') this.moonCycle.advancePhases(arg)
+        else if (arg) this.moonCycle.setPhase(arg)
+        return this.moonCycle.describe()
+      }
     
     // Initialize gamepad handler and connect to player controller
     this.gamepadHandler = this.inputSystem.createGamepadHandler((input) => {
@@ -1365,6 +1383,7 @@ class IntegratedThreeJSApp {
       this.battleSystem.setDialogueManager(this.dialogueManager)
       this.battleSystem.setPlayerController(this.playerController)
       this.battleSystem.setSoundSystem(this.soundSystem)
+      this.battleSystem.setMoonPhaseSource(() => this.moonCycle.getPhase())
       this.battleSystem.setItemSystem(this.itemSystem)
       this.battleSystem.setInputMode(this.activeInputMode)
       this.battleSystem.setPauseCallback(() => this.togglePause())
@@ -2006,7 +2025,7 @@ class IntegratedThreeJSApp {
     // Collision meshes are baked into a HeightmapCollider inside loadLevelModel()
     // for O(1) ground queries instead of per-frame raycasting.
     progress('Loading level model...')
-    const { collisionMeshes, visibleMeshes, waterMeshes } = await ObjectLoader.loadLevelModel()
+    const { collisionMeshes, visibleMeshes, waterMeshes, colliderWorld } = await ObjectLoader.loadLevelModel()
 
     // Swimmable water: the open ocean plus any River/Water/Lake meshes in the level
     this.waterSystem.register({
@@ -2033,6 +2052,18 @@ class IntegratedThreeJSApp {
     progress('Building climb platforms...')
     await this.buildClimbPlatforms()
     if (this.climbSystem) {
+      // Typed proxies tagged 'climbable' (walls, rocks…) become ledge volumes
+      if (colliderWorld) {
+        const box = new THREE.Box3()
+        let n = 0
+        for (const el of colliderWorld.elements) {
+          if (!el.tags.has('climbable')) continue
+          box.setFromObject(el.object3d)
+          this.climbSystem.addBox(`env:${el.id}`, box.getCenter(new THREE.Vector3()), box.getSize(new THREE.Vector3()))
+          n++
+        }
+        if (n) console.log(`🧗 Registered ${n} climbable colliders`)
+      }
       this.playerController.setClimbSystem(this.climbSystem)
     }
 
@@ -2396,7 +2427,7 @@ class IntegratedThreeJSApp {
     messageElement.id = 'temp-message'
     messageElement.style.cssText = `
       position: fixed;
-      top: 20px;
+      top: calc(64px + env(safe-area-inset-top));
       left: 50%;
       transform: translateX(-50%);
       background: rgba(0, 0, 0, 0.8);
@@ -2479,6 +2510,8 @@ class IntegratedThreeJSApp {
     } else {
       // Gameplay is now live — start the current area's background music.
       this.soundSystem.setArea('outdoors_beach')
+      // Decode the current moon's battle loop up front so the first fight starts with music.
+      void this.soundSystem.preloadBattleTheme(this.moonCycle.getPhase())
     }
   }
 
@@ -3597,6 +3630,7 @@ void main() {
       // Cast choreography beats, then GLSL VFX (both frozen by pause — the pause branch returns above)
       this.castPresenter?.update(deltaTime)
       this.vfxSystem?.update(deltaTime)
+      this.moonHUD?.update()
       
       // Update shader material uniforms for all ObjectManager objects
       this.objectManager.getAllObjects().forEach((managedObject) => {

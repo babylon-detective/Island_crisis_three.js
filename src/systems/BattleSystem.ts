@@ -10,6 +10,7 @@ import type { DialogueManager } from './DialogueSystem'
 import { logger, LogModule } from './Logger'
 import { traceInputCommand, type InputTraceSource } from './InputTrace'
 import type { SoundSystem } from './SoundSystem'
+import type { MoonPhase } from './MoonCycle'
 import type { ItemSystem } from './ItemSystem'
 import type { InventoryDisplay, QuickMenuResult } from './InventoryDisplay'
 import type { PlayerStatsSystem } from './PlayerStatsSystem'
@@ -41,6 +42,8 @@ export class BattleSystem {
   private playerController: PlayerController | null = null
   private dialogueManager: DialogueManager | null = null
   private soundSystem: SoundSystem | null = null
+  /** Current moon phase → battle theme (MoonCycle). */
+  private moonPhaseSource: (() => MoonPhase) | null = null
   private itemSystem: ItemSystem | null = null
   private inventoryDisplay: InventoryDisplay | null = null
   private animSync: BattleAnimSync | null = null
@@ -196,6 +199,10 @@ export class BattleSystem {
 
   setDialogueManager(dialogueManager: DialogueManager): void {
     this.dialogueManager = dialogueManager
+  }
+
+  setMoonPhaseSource(source: () => MoonPhase): void {
+    this.moonPhaseSource = source
   }
 
   setSoundSystem(soundSystem: SoundSystem): void {
@@ -731,7 +738,7 @@ export class BattleSystem {
     this.renderBattleOverlay()
     logger.info(LogModule.SYSTEM, `Battle started with NPC "${npcId}" (${trigger}), cluster size ${this.clusterNpcIds.length}`)
     this.soundSystem?.pauseAreaMusic(1)
-    this.soundSystem?.startBattleTheme_01()
+    this.soundSystem?.startBattleTheme(this.moonPhaseSource?.() ?? 'full')
     return true
   }
 

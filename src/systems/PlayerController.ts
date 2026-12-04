@@ -114,10 +114,13 @@ export class PlayerController {
 
   // Footstep timing
   private footstepTimer: number = 0
+  private stepListener: (() => void) | null = null
 
   // Water / swimming
   private waterSystem: WaterSystem | null = null
   private swimClock: number = 0
+  /** Visual-only vertical offset that eases the mesh up stair treads (world collision path). */
+  private stepSmoothOffset: number = 0
 
   // Wall push — normal points out of the wall (XZ only)
   private wallNormal = new THREE.Vector3()
@@ -1030,11 +1033,13 @@ export class PlayerController {
     if (!this.mesh) return
     
     // Footstep SFX — triggered at an interval that matches walk/run/sprint animation speed
-    if (this.state.isMoving && this.state.onGround && !this.state.isSwimming && !this.state.isPushing && this.soundSystem) {
+    // Each footstep also counts toward the moon cycle (stepListener).
+    if (this.state.isMoving && this.state.onGround && !this.state.isSwimming && !this.state.isPushing) {
       this.footstepTimer -= deltaTime
       if (this.footstepTimer <= 0) {
         const kind = this.state.isSprinting ? 'sprint' : this.state.isRunning ? 'run' : 'walk'
-        this.soundSystem.playFootstep(kind)
+        this.soundSystem?.playFootstep(kind)
+        this.stepListener?.()
         // Reset timer: walk ≅20 steps/10 s, run ≅35 steps/10 s, sprint ≅50 steps/10 s
         this.footstepTimer = kind === 'sprint' ? 0.20 : kind === 'run' ? 0.28 : 0.48
       }
@@ -1278,8 +1283,8 @@ export class PlayerController {
         const lookAheadDist = 0.9
         const lookAheadX = this.state.position.x + (this.state.velocity.x / hSpeed) * lookAheadDist
         const lookAheadZ = this.state.position.z + (this.state.velocity.z / hSpeed) * lookAheadDist
-        const currentGroundH = this.collisionSystem.getGroundHeight(this.state.position.x, this.state.position.z)
-        const aheadGroundH = this.collisionSystem.getGroundHeight(lookAheadX, lookAheadZ)
+        const currentGroundH = this.groundUnderPlayer(this.state.position.x, this.state.position.z)
+        const aheadGroundH = this.groundUnderPlayer(lookAheadX, lookAheadZ)
         if (currentGroundH > -Infinity && aheadGroundH < currentGroundH - 1.0) {
           this.state.velocity.y = this.config.jumpForce
           this.state.canJump = false
@@ -1339,6 +1344,10 @@ export class PlayerController {
     this.updateWaterState()
     if (this.state.isSwimming) {
       this.updateSwimPhysics(deltaTime)
+      return
+    }
+    if (this.collisionSystem.hasWorld()) {
+      this.updatePhysicsWorld(deltaTime)
       return
     }
 
@@ -1453,6 +1462,69 @@ export class PlayerController {
     this.collisionVolume.position.copy(this.state.position)
   }
 
+  /** Ground under the player, probed from feet + max step so roofs and upper floors are ignored. */
+  private groundUnderPlayer(x: number, z: number): number {
+    if (!this.collisionSystem.hasWorld()) return this.collisionSystem.getGroundHeight(x, z)
+    const feet = this.state.position.y - this.config.height * 0.5
+    return this.collisionSystem.getGroundHeight(x, z, feet + this.config.maxStepHeight)
+  }
+
+  /**
+   * Physics against typed proxy colliders (CollisionWorld): the capsule is pushed
+   * out of walls/props along their real surface normals (diagonal walls slide
+   * correctly), and ground is probed downward from feet + maxStepHeight, which
+   * gives step-up on stair treads and makes interiors / multi-floor buildings work.
+   */
+  private updatePhysicsWorld(deltaTime: number): void {
+    const v = this.state.velocity
+    const pos = this.state.position
+    const half = this.config.height * 0.5
+
+    if (!this.state.onGround) {
+      v.y -= this.config.gravity * this.abilityMods.gravityScale * deltaTime
+      if (v.y < -this.abilityMods.maxFallSpeed) v.y = -this.abilityMods.maxFallSpeed
+      v.x *= this.config.airResistance
+      v.z *= this.config.airResistance
+    }
+
+    this._tempNewPosition.copy(pos).addScaledVector(v, deltaTime)
+    const collision = this.collisionSystem.checkCollision('player', this._tempNewPosition)
+    let wallHit = false
+    if (collision.hasCollision) {
+      const n = collision.normal
+      pos.copy(collision.correctedPosition)
+      // Remove the velocity component going into the contact (slide along it)
+      const into = v.x * n.x + v.y * n.y + v.z * n.z
+      if (into < 0) {
+        v.x -= into * n.x
+        v.y -= into * n.y
+        v.z -= into * n.z
+      }
+      if (Math.abs(n.y) < 0.5) {
+        wallHit = true
+        this.registerWallContact(n.x, n.z, deltaTime)
+      }
+    } else {
+      pos.copy(this._tempNewPosition)
+    }
+    if (!wallHit) this.decayPush(deltaTime)
+
+    // Ground: highest walkable surface within one step above the feet
+    const feet = pos.y - half
+    const ground = this.collisionSystem.getGroundHeight(pos.x, pos.z, feet + this.config.maxStepHeight)
+    const gap = feet - ground
+    const grounded = v.y <= 0.5 && gap <= this.config.groundCheckDistance
+    this.stepSmoothOffset *= Math.exp(-deltaTime / 0.08)
+    if (grounded) {
+      const lift = ground - feet
+      if (lift > 0.02 && lift <= this.config.maxStepHeight) this.stepSmoothOffset -= lift
+      pos.y = ground + half
+      if (v.y < 0) v.y = 0
+    }
+    this.state.onGround = grounded
+    this.collisionVolume.position.copy(pos)
+  }
+
   // ==========================================================================
   // WATER / SWIMMING
   // ==========================================================================
@@ -1469,7 +1541,9 @@ export class PlayerController {
       return
     }
 
-    const terrain = this.collisionSystem.getSeabedHeight(x, z)
+    const terrain = this.collisionSystem.hasWorld()
+      ? this.collisionSystem.getSeabedHeight(x, z, this.state.position.y + this.config.height)
+      : this.collisionSystem.getSeabedHeight(x, z)
     const depth = water.meanY - terrain
     const feetY = this.state.position.y - this.config.height * 0.5
 
@@ -1640,7 +1714,7 @@ export class PlayerController {
     // so capsuleBottom = ground level = correct mesh origin placement.
     this.mesh.position.set(
       this.state.position.x,
-      this.state.position.y - this.config.height / 2 - this.meshGroundOffset - this.abilityMods.sinkOffset,
+      this.state.position.y - this.config.height / 2 - this.meshGroundOffset - this.abilityMods.sinkOffset + this.stepSmoothOffset,
       this.state.position.z,
     )
 
@@ -1847,6 +1921,11 @@ export class PlayerController {
     return this.state.isSprinting
   }
 
+  /** Called once per footstep (same cadence as the footstep SFX). */
+  public setStepListener(cb: (() => void) | null): void {
+    this.stepListener = cb
+  }
+
   /** Late-bind the SoundSystem so footsteps and UI SFX play in-world. */
   public setSoundSystem(sound: SoundSystem): void {
     this.soundSystem = sound
@@ -1887,7 +1966,7 @@ export class PlayerController {
     const el = document.createElement('div')
     el.id = 'climb-hint'
     el.style.cssText =
-      'position:fixed;top:16px;left:50%;transform:translateX(-50%);' +
+      'position:fixed;top:calc(64px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);' +
       'color:#ffe0a0;font-family:"Courier New",monospace;font-size:14px;letter-spacing:2px;' +
       'text-shadow:0 2px 8px rgba(0,0,0,0.9);pointer-events:none;z-index:9900;display:none;'
     el.textContent = '▲ HOLD TOWARD LEDGE TO CLIMB'

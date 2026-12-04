@@ -13,7 +13,7 @@
  *   ⇅ ORDER  — reorder mode: confirm grabs an entry, ▲▼ moves it, confirm drops it
  * Touch: tap a row; ▲ ▼ buttons reorder directly.
  */
-import type { MenuCard } from './MenuSystem'
+import { type MenuCard, bindMenuTap } from './MenuSystem'
 import type { InventoryDisplay } from './InventoryDisplay'
 import type { ItemSystem } from './ItemSystem'
 import {
@@ -81,10 +81,10 @@ export function createLoadoutMenuCard(deps: LoadoutCardDeps): MenuCard {
   const render = (): string => {
     const rows = buildRows()
     if (cursor >= rows.length) cursor = rows.length - 1
-    const html = rows.map((row, i) => {
+    const rowHtml = rows.map((row, i) => {
       const sel = i === cursor
       const bg = sel ? (grabbed && row.kind === 'entry' && row.id === grabbed ? 'rgba(255,216,102,0.28)' : 'rgba(255,216,102,0.12)') : 'transparent'
-      const base = `data-row="${i}" style="display:flex;align-items:center;gap:8px;padding:6px 6px;border-radius:6px;background:${bg};` +
+      const base = `data-row="${i}" data-selected="${sel ? 1 : 0}" style="display:flex;align-items:center;gap:8px;padding:6px 6px;border-radius:6px;background:${bg};` +
         'border-bottom:1px solid rgba(255,255,255,0.08);min-height:40px;cursor:pointer;touch-action:manipulation;"'
       const seg = (label: string, on: boolean) =>
         `<span style="padding:3px 8px;border-radius:4px;font-size:12px;letter-spacing:1px;${on ? 'background:#ffd866;color:#111;font-weight:bold;' : 'color:#999;border:1px solid #444;'}">${label}</span>`
@@ -108,16 +108,46 @@ export function createLoadoutMenuCard(deps: LoadoutCardDeps): MenuCard {
             arrows + '</div>'
         }
       }
-    }).join('')
+    })
     const count = list === 'equip' ? '' :
       `<div style="font-size:11px;color:#888;letter-spacing:1px;margin:2px 0 6px;">${ctx === 'field' ? 'Quick Menu' : 'Battle'} ${list} · ${enabledCount(rows)}/${MAX_LOADOUT_SLOTS}</div>`
     const empty = rows.length <= 3 && list !== 'equip' ? '<div style="font-size:12px;color:#777;padding:8px 4px;">Nothing available yet.</div>' : ''
-    return count + html + empty
+    // LOOP + LIST stay fixed at the top; entries + ⇅ ORDER scroll in their own list.
+    return count + rowHtml.slice(0, 2).join('') +
+      '<div data-loadout-scroll style="position:relative;overflow-y:auto;overflow-x:hidden;' +
+        'max-height:max(132px,calc(100vh - 340px));max-height:max(132px,calc(100dvh - 340px));' +
+        '-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;' +
+        'border:1px solid rgba(255,255,255,0.06);border-radius:8px;margin-top:4px;">' +
+        rowHtml.slice(2).join('') + empty +
+      '</div>'
+  }
+
+  /**
+   * Keep the highlight on screen: the list scrolls so the highlighted row sits
+   * at the bottom edge when moving down past it, or the top edge when moving
+   * up — the highlight itself never leaves the visible list. On LOOP / LIST
+   * (fixed rows) the list returns to its top.
+   */
+  const pinHighlight = (scroller: HTMLElement) => {
+    if (cursor < 2) { scroller.scrollTop = 0; return }
+    const sel = scroller.querySelector<HTMLElement>('[data-selected="1"]')
+    if (!sel) return
+    const top = sel.offsetTop
+    const bottom = top + sel.offsetHeight
+    if (top < scroller.scrollTop) scroller.scrollTop = top
+    else if (bottom > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = bottom - scroller.clientHeight
   }
 
   const rerender = () => {
     if (!el) return
+    // innerHTML replaces the scroll list — carry its position over, then pin.
+    const prevScroll = el.querySelector<HTMLElement>('[data-loadout-scroll]')?.scrollTop ?? 0
     el.innerHTML = render()
+    const scroller = el.querySelector<HTMLElement>('[data-loadout-scroll]')
+    if (scroller) {
+      scroller.scrollTop = prevScroll
+      pinHighlight(scroller)
+    }
     mount(el)
   }
 
@@ -158,16 +188,20 @@ export function createLoadoutMenuCard(deps: LoadoutCardDeps): MenuCard {
   }
 
   const mount = (cardEl: HTMLDivElement) => {
+    const first = el !== cardEl
     el = cardEl
+    if (first) {
+      const scroller = cardEl.querySelector<HTMLElement>('[data-loadout-scroll]')
+      if (scroller) pinHighlight(scroller)
+    }
     cardEl.querySelectorAll<HTMLElement>('[data-row]').forEach(rowEl => {
-      rowEl.addEventListener('click', ev => {
+      bindMenuTap(rowEl, ev => {
         if ((ev.target as HTMLElement).closest('[data-move]')) return
         activate(Number(rowEl.dataset.row))
       })
     })
     cardEl.querySelectorAll<HTMLButtonElement>('[data-move]').forEach(btn => {
-      btn.addEventListener('click', ev => {
-        ev.stopPropagation()
+      bindMenuTap(btn, () => {
         if (list === 'equip') return
         const ok = moveLoadoutEntry(ctx, list, btn.dataset.move!, btn.dataset.dir === '-1' ? -1 : 1, available(list))
         deps.playSfx?.(ok ? 'click' : 'dud')

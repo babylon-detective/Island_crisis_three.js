@@ -14,10 +14,16 @@
  *   Tone.Player loops the file; a Volume node handles fade in/out.
  *   During battle the area track is silenced (pauseAreaMusic) and restored
  *   afterwards (resumeAreaMusic) without restarting playback.
+ *
+ * Battle music:
+ *   One loop per moon phase (public/music/moonbattle-loops/, see MoonCycle).
+ *   Buffers are decoded once and cached; .m4a is the fallback for browsers
+ *   without Ogg Opus.
  */
 
 // Type-only import — zero runtime cost, no AudioContext created at module load.
 import type * as Tone from 'tone'
+import type { MoonPhase } from './MoonCycle'
 
 // Lazily loaded after first user gesture. Shared across all SoundSystem instances.
 let _Tone: typeof import('tone') | null = null
@@ -36,6 +42,18 @@ const AREA_MUSIC_SRC: Record<AreaId, string> = {
 
 /** Normal playback volume (dB) for area music — kept lower than SFX/battle. */
 const AREA_MUSIC_DB = -14
+
+/** Battle loop volume (dB). The files are mastered at −15 LUFS. */
+const BATTLE_MUSIC_DB = -4
+
+/** Seamless loop length of each theme (moonbattle-loops/moonbattle.json → loopSeconds). */
+const BATTLE_LOOP_SECONDS: Record<MoonPhase, number> = {
+  new: 76.8,
+  waxing: 51.2,
+  full: 55.6522,
+  waning: 76.1905,
+  eclipse: 40,
+}
 
 /** Battle-end and stats jingles (synthesised — no audio files). */
 export type JingleId = 'victory' | 'defeat' | 'escape' | 'stats'
@@ -110,43 +128,13 @@ export class SoundSystem {
   private oceanStarting = false
   private oceanAbort = false
 
-  // ─── Battle theme "battle_theme_01" nodes ────────────────────────────────
-  //
-  // Signal graph (all signals mix into battleMasterVol → Destination):
-  //
-  //   Synth(sawtooth) → Filter(lowpass) → Volume → ╗
-  //   Synth(square)                     → Volume → ╠─ battleMasterVol → out
-  //   MembraneSynth                     → Volume → ╣
-  //   NoiseSynth → Filter(highpass)     → Volume → ╣  (snare)
-  //   NoiseSynth → Filter(highpass)     → Volume → ╝  (hi-hat)
-  //
-  // BPM 160, A-minor, 2-bar loop (32 × 16th notes).
-  //
-  private battleMasterVol: Tone.Volume | null = null
-  // bass
-  private battleBass: Tone.Synth | null = null
-  private battleBassFilter: Tone.Filter | null = null
-  private battleBassVol: Tone.Volume | null = null
-  // lead melody
-  private battleLead: Tone.Synth | null = null
-  private battleLeadVol: Tone.Volume | null = null
-  // kick
-  private battleKick: Tone.MembraneSynth | null = null
-  private battleKickVol: Tone.Volume | null = null
-  // snare
-  private battleSnare: Tone.NoiseSynth | null = null
-  private battleSnareFilter: Tone.Filter | null = null
-  private battleSnareVol: Tone.Volume | null = null
-  // hi-hat
-  private battleHihat: Tone.NoiseSynth | null = null
-  private battleHihatFilter: Tone.Filter | null = null
-  private battleHihatVol: Tone.Volume | null = null
-  // sequences (typed individually to avoid `any`)
-  private battleBassSeq: Tone.Sequence<string | null> | null = null
-  private battleLeadSeq: Tone.Sequence<string | null> | null = null
-  private battleKickSeq: Tone.Sequence<1 | null> | null = null
-  private battleSnareSeq: Tone.Sequence<1 | null> | null = null
-  private battleHihatSeq: Tone.Sequence<1 | null> | null = null
+  // ─── Battle theme (moon-phase loops) ─────────────────────────────────────
+  //   Player(buffer, loop) → Volume → Destination
+  private battlePlayer: Tone.Player | null = null
+  private battleVolume: Tone.Volume | null = null
+  private currentBattlePhase: MoonPhase | null = null
+  private battleBuffers = new Map<MoonPhase, Tone.ToneAudioBuffer>()
+  private battleBufferLoads = new Map<MoonPhase, Promise<Tone.ToneAudioBuffer>>()
 
   /** performance.now() when the last scheduled jingle finishes. */
   private jingleEndsAt = 0
@@ -379,220 +367,91 @@ export class SoundSystem {
   // Public API — Battle theme
   // ─────────────────────────────────────────────────────────────────────────
 
+  /** Load (and cache) a phase's battle loop so the next fight starts at once. */
+  async preloadBattleTheme(phase: MoonPhase): Promise<void> {
+    try { await this._loadBattleBuffer(phase) } catch { /* retried on battle start */ }
+  }
+
+  private async _loadBattleBuffer(phase: MoonPhase): Promise<Tone.ToneAudioBuffer> {
+    const cached = this.battleBuffers.get(phase)
+    if (cached) return cached
+    let pending = this.battleBufferLoads.get(phase)
+    if (!pending) {
+      pending = (async () => {
+        const T = await loadTone()
+        const base = `/music/moonbattle-loops/moonbattle-${phase}`
+        let buf: Tone.ToneAudioBuffer
+        try {
+          buf = await T.ToneAudioBuffer.fromUrl(`${base}.ogg`)
+        } catch {
+          // Safari / older iOS cannot decode Ogg Opus — AAC copy of the same loop.
+          buf = await T.ToneAudioBuffer.fromUrl(`${base}.m4a`)
+        }
+        this.battleBuffers.set(phase, buf)
+        return buf
+      })()
+      this.battleBufferLoads.set(phase, pending)
+      pending.catch(() => this.battleBufferLoads.delete(phase))
+    }
+    return pending
+  }
+
   /**
-   * Start battle_theme_01 — a looping A-minor battle track (BPM 160) built
-   * entirely from synthesised sources via Tone.js.
-   *
-   * Instruments and their roles:
-   *   • Bass (sawtooth + lowpass)  — driving 2-bar riff in A minor
-   *   • Lead (square wave)         — heroic 2-bar melody phrase
-   *   • Kick (MembraneSynth)       — beats 1 & 3
-   *   • Snare (white noise + HP)   — beats 2 & 4
-   *   • Hi-hat (white noise + HP)  — steady 8th notes
-   *
-   * All instruments share one master Volume for unified fade in/out.
-   * The global Tone.Transport is started; it is stopped in stopBattleTheme_01().
+   * Start the battle loop for the current moon phase
+   * (public/music/moonbattle-loops/moonbattle-<phase>.ogg). Loops from 0 to
+   * the theme's measured loop length; fades in over 0.8 s.
    */
-  async startBattleTheme_01(): Promise<void> {
+  async startBattleTheme(phase: MoonPhase): Promise<void> {
     if (this.isBattlePlaying || this.battleStarting) return
     this.battleStarting = true
     this.battleAbort = false
-
     try {
       const T = await loadTone()
       await T.start()
+      const buffer = await this._loadBattleBuffer(phase)
       if (this.battleAbort) return
 
-      const transport = T.getTransport()
-      transport.stop()
-      transport.cancel()
-      transport.bpm.value = 160
-      transport.timeSignature = 4
-
-      // ── Master volume (starts silent, fades in) ───────────────────────
-      this.battleMasterVol = new T.Volume(-60).toDestination()
-      const M = this.battleMasterVol
-
-      // ── BASS — sawtooth, lowpass at 900 Hz ───────────────────────────
-      //  A-minor riff: A2–E3–C3–G2–F2 over 2 bars  (16th notes, 32 steps)
-      this.battleBassVol    = new T.Volume(0).connect(M)
-      this.battleBassFilter = new T.Filter({ type: 'lowpass', frequency: 900, rolloff: -24 })
-        .connect(this.battleBassVol)
-      this.battleBass = new T.Synth({
-        oscillator: { type: 'sawtooth' },
-        envelope: { attack: 0.005, decay: 0.12, sustain: 0.35, release: 0.25 },
-      }).connect(this.battleBassFilter)
-
-      const bassNotes: (string | null)[] = [
-        'A2', null, 'A2', null, 'E3', null, 'C3', null,
-        'A2', null, 'G2', null, 'F2', 'G2', null, null,
-        'A2', null, 'A2', null, 'E3', null, 'C3', null,
-        'D3', null, 'E3', null, 'A2', null, null, null,
-      ]
-      this.battleBassSeq = new T.Sequence(
-        (time, note) => { if (note) this.battleBass!.triggerAttackRelease(note, '16n', time) },
-        bassNotes, '16n',
-      )
-
-      // ── LEAD MELODY — square wave ──────────────────────────────────────
-      //  Heroic ascending/descending A-minor phrase over 2 bars (32 steps)
-      this.battleLeadVol = new T.Volume(-8).connect(M)
-      this.battleLead = new T.Synth({
-        oscillator: { type: 'square' },
-        envelope: { attack: 0.005, decay: 0.08, sustain: 0.55, release: 0.1 },
-      }).connect(this.battleLeadVol)
-
-      const leadNotes: (string | null)[] = [
-        'E5', null, null, null, 'D5', null, 'C5', null,
-        'B4', null, 'C5', null, 'B4', null, 'A4', null,
-        'E5', null, 'G5', null, 'A5', null, null, null,
-        'G4', null, 'B4', null, 'E5', 'D5', null, null,
-      ]
-      this.battleLeadSeq = new T.Sequence(
-        (time, note) => { if (note) this.battleLead!.triggerAttackRelease(note, '16n', time) },
-        leadNotes, '16n',
-      )
-
-      // ── KICK — MembraneSynth, beats 1 & 3 ────────────────────────────
-      this.battleKickVol = new T.Volume(-4).connect(M)
-      this.battleKick = new T.MembraneSynth({
-        pitchDecay: 0.04,
-        octaves: 8,
-        envelope: { attack: 0.001, decay: 0.28, sustain: 0, release: 0.08 },
-      }).connect(this.battleKickVol)
-
-      const kickSteps: (1 | null)[] = [
-        1, null, null, null, null, null, null, null,
-        1, null, null, null, null, null, null, null,
-      ]
-      this.battleKickSeq = new T.Sequence(
-        (time, hit) => { if (hit) this.battleKick!.triggerAttackRelease('C1', '16n', time) },
-        kickSteps, '16n',
-      )
-
-      // ── SNARE — white noise through highpass, beats 2 & 4 ────────────
-      this.battleSnareVol    = new T.Volume(-10).connect(M)
-      this.battleSnareFilter = new T.Filter({ type: 'highpass', frequency: 2500 })
-        .connect(this.battleSnareVol)
-      this.battleSnare = new T.NoiseSynth({
-        noise: { type: 'white' },
-        envelope: { attack: 0.001, decay: 0.14, sustain: 0, release: 0.04 },
-      }).connect(this.battleSnareFilter)
-
-      const snareSteps: (1 | null)[] = [
-        null, null, null, null, 1, null, null, null,
-        null, null, null, null, 1, null, null, null,
-      ]
-      this.battleSnareSeq = new T.Sequence(
-        (time, hit) => { if (hit) this.battleSnare!.triggerAttackRelease('16n', time) },
-        snareSteps, '16n',
-      )
-
-      // ── HI-HAT — white noise through very sharp highpass, 8th notes ──
-      this.battleHihatVol    = new T.Volume(-16).connect(M)
-      this.battleHihatFilter = new T.Filter({ type: 'highpass', frequency: 7000 })
-        .connect(this.battleHihatVol)
-      this.battleHihat = new T.NoiseSynth({
-        noise: { type: 'white' },
-        envelope: { attack: 0.001, decay: 0.03, sustain: 0, release: 0.01 },
-      }).connect(this.battleHihatFilter)
-
-      const hihatSteps: (1 | null)[] = [
-        1, null, 1, null, 1, null, 1, null,
-        1, null, 1, null, 1, null, 1, null,
-      ]
-      this.battleHihatSeq = new T.Sequence(
-        (time, hit) => { if (hit) this.battleHihat!.triggerAttackRelease('32n', time) },
-        hihatSteps, '16n',
-      )
-
-      // ── Schedule all sequences from the beginning ─────────────────────
-      this.battleBassSeq.start(0)
-      this.battleLeadSeq.start(0)
-      this.battleKickSeq.start(0)
-      this.battleSnareSeq.start(0)
-      this.battleHihatSeq.start(0)
-
-      transport.start('+0.05')
-
-      // Crisp battle fade-in (0.8 s) — not the gentle ocean ramp
-      this.battleMasterVol.volume.rampTo(-5, 0.8)
-
+      this.battleVolume = new T.Volume(-60).toDestination()
+      this.battlePlayer = new T.Player(buffer).connect(this.battleVolume)
+      this.battlePlayer.loop = true
+      this.battlePlayer.loopStart = 0
+      this.battlePlayer.loopEnd = Math.min(BATTLE_LOOP_SECONDS[phase], buffer.duration)
+      this.battlePlayer.start()
+      this.battleVolume.volume.rampTo(BATTLE_MUSIC_DB, 0.8)
       this.isBattlePlaying = true
-      console.log('⚔️ SoundSystem: battle_theme_01 playing')
+      this.currentBattlePhase = phase
+      console.log(`⚔️ SoundSystem: battle theme "${phase}" playing`)
     } catch (err) {
-      console.error('⚔️ SoundSystem: battle_theme_01 failed to start', err)
+      console.error(`⚔️ SoundSystem: battle theme "${phase}" failed to start`, err)
       this._teardownBattleNodes()
     } finally {
       this.battleStarting = false
     }
   }
 
-  /**
-   * Stop battle_theme_01.
-   * @param fadeDuration Seconds to fade out (default 1 s — matches the battle exit camera cut).
-   *                     Pass 0 for immediate stop.
-   */
-  stopBattleTheme_01(fadeDuration = 1): void {
-    this.battleAbort = true
+  /** Theme currently looping, or null. */
+  getBattleThemePhase(): MoonPhase | null {
+    return this.isBattlePlaying ? this.currentBattlePhase : null
+  }
 
+  /**
+   * Stop the battle loop. Buffers stay cached.
+   * @param fadeDuration Seconds to fade out (default 1 s — matches the battle exit camera cut).
+   */
+  stopBattleTheme(fadeDuration = 1): void {
+    this.battleAbort = true
     if (!this.isBattlePlaying) return
     this.isBattlePlaying = false
-
-    // Capture and nullify all references for re-entrant safety.
-    const masterVol   = this.battleMasterVol
-    const bass        = this.battleBass; const bassF  = this.battleBassFilter;  const bassV  = this.battleBassVol
-    const lead        = this.battleLead; const leadV  = this.battleLeadVol
-    const kick        = this.battleKick; const kickV  = this.battleKickVol
-    const snare       = this.battleSnare; const snareF = this.battleSnareFilter; const snareV = this.battleSnareVol
-    const hihat       = this.battleHihat; const hihatF = this.battleHihatFilter; const hihatV = this.battleHihatVol
-    const bassSeq     = this.battleBassSeq
-    const leadSeq     = this.battleLeadSeq
-    const kickSeq     = this.battleKickSeq
-    const snareSeq    = this.battleSnareSeq
-    const hihatSeq    = this.battleHihatSeq
-
-    // Stop sequences immediately so their callbacks can no longer fire on nulled synths.
-    try { bassSeq?.stop()   } catch { /* */ }
-    try { leadSeq?.stop()   } catch { /* */ }
-    try { kickSeq?.stop()   } catch { /* */ }
-    try { snareSeq?.stop()  } catch { /* */ }
-    try { hihatSeq?.stop()  } catch { /* */ }
-
-    this.battleMasterVol  = null
-    this.battleBass       = null; this.battleBassFilter  = null; this.battleBassVol  = null
-    this.battleLead       = null; this.battleLeadVol     = null
-    this.battleKick       = null; this.battleKickVol     = null
-    this.battleSnare      = null; this.battleSnareFilter = null; this.battleSnareVol = null
-    this.battleHihat      = null; this.battleHihatFilter = null; this.battleHihatVol = null
-    this.battleBassSeq    = null; this.battleLeadSeq     = null; this.battleKickSeq  = null
-    this.battleSnareSeq   = null; this.battleHihatSeq    = null
-
-    // Start the fade.
-    if (fadeDuration > 0 && masterVol) {
-      masterVol.volume.rampTo(-60, fadeDuration)
-    }
-
+    this.currentBattlePhase = null
+    const player = this.battlePlayer
+    const vol = this.battleVolume
+    this.battlePlayer = null
+    this.battleVolume = null
+    if (fadeDuration > 0 && vol) vol.volume.rampTo(-60, fadeDuration)
     const delay = fadeDuration > 0 ? (fadeDuration + 0.2) * 1000 : 0
-
     setTimeout(() => {
-      // Dispose sequences (already stopped above).
-      try { bassSeq?.dispose()  } catch { /* */ }
-      try { leadSeq?.dispose()  } catch { /* */ }
-      try { kickSeq?.dispose()  } catch { /* */ }
-      try { snareSeq?.dispose() } catch { /* */ }
-      try { hihatSeq?.dispose() } catch { /* */ }
-
-      _Tone?.getTransport().stop()
-      _Tone?.getTransport().cancel()
-
-      // Dispose synths then their downstream nodes.
-      try { bass?.dispose()  } catch { /* */ }; try { bassF?.dispose()  } catch { /* */ }; try { bassV?.dispose()  } catch { /* */ }
-      try { lead?.dispose()  } catch { /* */ }; try { leadV?.dispose()  } catch { /* */ }
-      try { kick?.dispose()  } catch { /* */ }; try { kickV?.dispose()  } catch { /* */ }
-      try { snare?.dispose() } catch { /* */ }; try { snareF?.dispose() } catch { /* */ }; try { snareV?.dispose() } catch { /* */ }
-      try { hihat?.dispose() } catch { /* */ }; try { hihatF?.dispose() } catch { /* */ }; try { hihatV?.dispose() } catch { /* */ }
-      try { masterVol?.dispose() } catch { /* */ }
+      try { player?.stop(); player?.dispose() } catch { /* */ }
+      try { vol?.dispose() } catch { /* */ }
     }, delay)
   }
 
@@ -605,7 +464,7 @@ export class SoundSystem {
    * Area music stays silent; call resumeAreaMusicAfterJingle() to bring it back.
    */
   endBattleMusic(outcome: 'victory' | 'defeat' | 'escape'): void {
-    this.stopBattleTheme_01(0.25)
+    this.stopBattleTheme(0.25)
     this.playJingle(outcome)
   }
 
@@ -816,7 +675,7 @@ export class SoundSystem {
   dispose(): void {
     this.stopAreaMusic(0)
     this.stopOceanLoop(0)
-    this.stopBattleTheme_01(0)
+    this.stopBattleTheme(0)
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -844,31 +703,10 @@ export class SoundSystem {
   }
 
   private _teardownBattleNodes(): void {
-    [this.battleBassSeq, this.battleLeadSeq, this.battleKickSeq, this.battleSnareSeq, this.battleHihatSeq]
-      .forEach(seq => { try { seq?.stop(); seq?.dispose() } catch { /* */ } })
-    _Tone?.getTransport().stop()
-    _Tone?.getTransport().cancel()
-    try { this.battleBass?.dispose()        } catch { /* */ }
-    try { this.battleBassFilter?.dispose()  } catch { /* */ }
-    try { this.battleBassVol?.dispose()     } catch { /* */ }
-    try { this.battleLead?.dispose()        } catch { /* */ }
-    try { this.battleLeadVol?.dispose()     } catch { /* */ }
-    try { this.battleKick?.dispose()        } catch { /* */ }
-    try { this.battleKickVol?.dispose()     } catch { /* */ }
-    try { this.battleSnare?.dispose()       } catch { /* */ }
-    try { this.battleSnareFilter?.dispose() } catch { /* */ }
-    try { this.battleSnareVol?.dispose()    } catch { /* */ }
-    try { this.battleHihat?.dispose()       } catch { /* */ }
-    try { this.battleHihatFilter?.dispose() } catch { /* */ }
-    try { this.battleHihatVol?.dispose()    } catch { /* */ }
-    try { this.battleMasterVol?.dispose()   } catch { /* */ }
-    this.battleBassSeq = null;  this.battleLeadSeq  = null; this.battleKickSeq  = null
-    this.battleSnareSeq = null; this.battleHihatSeq = null
-    this.battleBass    = null;  this.battleBassFilter  = null; this.battleBassVol  = null
-    this.battleLead    = null;  this.battleLeadVol     = null
-    this.battleKick    = null;  this.battleKickVol     = null
-    this.battleSnare   = null;  this.battleSnareFilter = null; this.battleSnareVol = null
-    this.battleHihat   = null;  this.battleHihatFilter = null; this.battleHihatVol = null
-    this.battleMasterVol = null
+    try { this.battlePlayer?.stop(); this.battlePlayer?.dispose() } catch { /* */ }
+    try { this.battleVolume?.dispose()                            } catch { /* */ }
+    this.battlePlayer = null
+    this.battleVolume = null
+    this.isBattlePlaying = false
   }
 }

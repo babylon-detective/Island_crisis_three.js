@@ -238,11 +238,18 @@ export class ItemPickupSystem {
       this.finish()
       return
     }
+    // Transparent (at full opacity) on purpose: three.js draws every opaque
+    // object before the transparent pass, so an opaque mesh — whatever its
+    // renderOrder — would be painted over by the transparent ocean. In the
+    // transparent pass renderOrder 1000 + depthTest off draws it last, on top.
     const mat = new THREE.MeshStandardMaterial({
       color: this.pickedItem.color,
       emissive: this.pickedItem.color,
       emissiveIntensity: 0.45,
+      transparent: true,
+      opacity: 1,
       depthTest: false,
+      depthWrite: false,
       fog: false,
     })
     this.showcaseMesh = new THREE.Mesh(createItemGeometry(this.pickedItem.shape), mat)

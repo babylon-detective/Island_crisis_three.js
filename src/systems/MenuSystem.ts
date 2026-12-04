@@ -45,6 +45,35 @@ export interface MenuCard {
 
 export type MenuInputMode = 'keyboard' | 'mouse' | 'gamepad' | 'touch'
 
+/**
+ * Reliable tap for Deep Menu card controls (mouse + touch). Uses pointer events
+ * instead of `click`: mobile browsers drop the synthesized click when the
+ * finger drifts slightly or the card re-renders mid-tap. A press that moves
+ * more than 10 px (a scroll) is ignored; the browser also cancels the pointer
+ * when it starts scrolling, so scrolling a card never triggers a row.
+ */
+export function bindMenuTap(el: HTMLElement, onTap: (ev: PointerEvent) => void): void {
+  let startX = 0
+  let startY = 0
+  let pointerId: number | null = null
+  el.style.touchAction = 'pan-y'
+  el.addEventListener('pointerdown', ev => {
+    if (ev.button !== 0) return
+    pointerId = ev.pointerId
+    startX = ev.clientX
+    startY = ev.clientY
+  })
+  el.addEventListener('pointercancel', () => { pointerId = null })
+  el.addEventListener('pointerup', ev => {
+    if (pointerId !== ev.pointerId) return
+    pointerId = null
+    if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 10) return
+    ev.preventDefault()
+    ev.stopPropagation()
+    onTap(ev)
+  })
+}
+
 export interface PlayerMenuStats {
   hp: number
   maxHp: number
@@ -167,6 +196,7 @@ export class MenuSystem {
     if (!this.isActive || this.isPaused()) return false
     const consumed = this.cards[this.currentCardIndex]?.onNavigate?.(dir > 0 ? 1 : -1) ?? false
     if (consumed) this.soundSystem?.playUISfx('hover')
+    if (consumed) this.scrollSelectionIntoView()
     return consumed
   }
 
@@ -175,7 +205,24 @@ export class MenuSystem {
     if (!this.isActive || this.isPaused()) return false
     const consumed = this.cards[this.currentCardIndex]?.onConfirm?.() ?? false
     if (consumed) this.soundSystem?.playUISfx('click')
+    if (consumed) this.scrollSelectionIntoView()
     return consumed
+  }
+
+  /**
+   * Keep the highlighted row ([data-selected]) visible inside the current
+   * card's scroll area. Manual offset math — scrollIntoView would also shift
+   * the horizontal card carousel.
+   */
+  private scrollSelectionIntoView(): void {
+    const cardEl = this.cardTrack?.children[this.currentCardIndex] as HTMLElement | undefined
+    const sel = cardEl?.querySelector<HTMLElement>('[data-selected="1"]')
+    if (!cardEl || !sel) return
+    const top = sel.getBoundingClientRect().top - cardEl.getBoundingClientRect().top + cardEl.scrollTop
+    const bottom = top + sel.offsetHeight
+    const pad = 8
+    if (top - pad < cardEl.scrollTop) cardEl.scrollTop = Math.max(0, top - pad)
+    else if (bottom + pad > cardEl.scrollTop + cardEl.clientHeight) cardEl.scrollTop = bottom + pad - cardEl.clientHeight
   }
 
   /** Open the Menu Event state. */
@@ -384,7 +431,7 @@ export class MenuSystem {
       const sel = i === this.actionsCursor
       const rowBg = sel ? (this.actionsGrabbed ? 'rgba(255,216,102,0.28)' : 'rgba(255,216,102,0.12)') : 'transparent'
       return (
-        `<div data-action-row="${i}" style="display:flex;align-items:center;gap:10px;padding:6px 4px;border-radius:6px;background:${rowBg};border-bottom:1px solid rgba(255,255,255,0.08);">` +
+        `<div data-action-row="${i}" data-selected="${sel ? 1 : 0}" style="cursor:pointer;display:flex;align-items:center;gap:10px;padding:6px 4px;border-radius:6px;background:${rowBg};border-bottom:1px solid rgba(255,255,255,0.08);">` +
           `<div style="width:32px;height:32px;flex-shrink:0;border:1px solid #ffd866;border-radius:6px;` +
             `display:flex;align-items:center;justify-content:center;font-size:15px;color:#ffd866;">${def.icon}</div>` +
           '<div style="flex:1;min-width:0;">' +
@@ -407,7 +454,7 @@ export class MenuSystem {
     return (
       '<div style="font-size:11px;color:#888;letter-spacing:1px;margin-bottom:4px;">Battle bar order (top = leftmost)</div>' +
       rows +
-      `<button data-reset-order style="margin-top:10px;min-height:44px;background:${resetSel ? 'rgba(255,216,102,0.18)' : 'none'};border:1px solid #ffd866;color:#ffd866;` +
+      `<button data-reset-order data-selected="${resetSel ? 1 : 0}" style="margin-top:10px;min-height:44px;background:${resetSel ? 'rgba(255,216,102,0.18)' : 'none'};border:1px solid #ffd866;color:#ffd866;` +
         'border-radius:6px;padding:8px;font-size:12px;letter-spacing:1px;cursor:pointer;touch-action:manipulation;">RESET ORDER</button>'
     )
   }
@@ -418,20 +465,36 @@ export class MenuSystem {
       this.mountBattleActionsCard(cardEl)
     }
     cardEl.querySelectorAll<HTMLButtonElement>('[data-move-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      if (btn.disabled) return
+      bindMenuTap(btn, () => {
         const id = btn.dataset.moveId as BattleActionId
         const dir = btn.dataset.moveDir === '-1' ? -1 : 1
         moveBattleAction(id, dir)
         this.actionsGrabbed = false
         this.actionsCursor = Math.max(0, getBattleActionOrder().indexOf(id))
+        this.soundSystem?.playUISfx('click')
         rerender()
       })
     })
-    cardEl.querySelector<HTMLButtonElement>('[data-reset-order]')?.addEventListener('click', () => {
-      resetBattleActionOrder()
-      this.actionsGrabbed = false
-      rerender()
+    // Tap a row to highlight it (tap again to grab / drop, same as confirm).
+    cardEl.querySelectorAll<HTMLElement>('[data-action-row]').forEach((row) => {
+      bindMenuTap(row, (ev) => {
+        if ((ev.target as HTMLElement).closest('[data-move-id]')) return
+        const i = Number(row.dataset.actionRow)
+        if (i === this.actionsCursor) this.confirmBattleActionsCard()
+        else { this.actionsCursor = i; this.actionsGrabbed = false; rerender() }
+        this.soundSystem?.playUISfx('click')
+      })
     })
+    const reset = cardEl.querySelector<HTMLButtonElement>('[data-reset-order]')
+    if (reset) {
+      bindMenuTap(reset, () => {
+        resetBattleActionOrder()
+        this.actionsGrabbed = false
+        this.soundSystem?.playUISfx('confirm')
+        rerender()
+      })
+    }
   }
 
   // ============================================================================
@@ -516,9 +579,15 @@ export class MenuSystem {
     for (const card of this.cards) {
       const cardEl = document.createElement('div')
       // min-width:100% makes each card exactly the panel width → one visible at a time
+      // Each card scrolls vertically inside the space left under the header
+      // (dots + playtime stay visible below it).
       cardEl.style.cssText =
-        'min-width:100%;box-sizing:border-box;' +
-        'padding:4px 32px 12px;display:flex;flex-direction:column;gap:10px;'
+        'min-width:100%;box-sizing:border-box;position:relative;' +
+        'padding:4px 32px 12px;display:flex;flex-direction:column;gap:10px;' +
+        'max-height:calc(100vh - 205px - env(safe-area-inset-top,0px));' +
+        'max-height:calc(100dvh - 205px - env(safe-area-inset-top,0px));' +
+        'overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;' +
+        'overscroll-behavior:contain;touch-action:pan-y;'
       cardEl.innerHTML = card.build(s)
       card.onMount?.(cardEl, s)
       this.cardTrack.appendChild(cardEl)
@@ -545,12 +614,16 @@ export class MenuSystem {
     root.appendChild(cardPanel)
 
     // ── Touch swipe ─────────────────────────────────────────────────────────
+    let touchStartY = 0
     cardPanel.addEventListener('touchstart', (e) => {
       this.touchStartX = e.changedTouches[0].clientX
+      touchStartY = e.changedTouches[0].clientY
     }, { passive: true })
     cardPanel.addEventListener('touchend', (e) => {
       const dx = e.changedTouches[0].clientX - this.touchStartX
-      if (Math.abs(dx) > 40) this.navigateCard(dx < 0 ? +1 : -1)
+      const dy = e.changedTouches[0].clientY - touchStartY
+      // Mostly-horizontal swipes change card; vertical drags scroll the card.
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) this.navigateCard(dx < 0 ? +1 : -1)
     }, { passive: true })
 
     // ── Keyboard (active only while menu is open). Closing is I via main. ──

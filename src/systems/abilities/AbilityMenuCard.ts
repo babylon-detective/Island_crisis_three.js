@@ -11,7 +11,7 @@
  * field and from the ABL action icon in battle; which ones appear there is
  * chosen on the LOADOUT card. This card is the reference view.
  */
-import type { MenuCard } from '../MenuSystem'
+import { type MenuCard, bindMenuTap } from '../MenuSystem'
 import type { AbilityDefinition, TaxonomyNode } from './AbilityTypes'
 import { ABILITY_TAXONOMY, pathLabel } from './AbilityCatalog'
 import type { AbilitySystem } from './AbilitySystem'
@@ -120,7 +120,7 @@ export function createAbilitiesMenuCard(abilities: AbilitySystem): MenuCard {
       `<div class="amc-list">${list}</div>` +
       `<div class="amc-detail">${detail(rows[ci])}</div>`
     el.querySelectorAll<HTMLElement>('[data-i]').forEach(rowEl => {
-      rowEl.addEventListener('click', () => {
+      bindMenuTap(rowEl, () => {
         const r = buildRows()[Number(rowEl.dataset.i)]
         if (!r) return
         if (r.key === cursorKey) toggle(r)
