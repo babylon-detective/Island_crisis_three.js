@@ -5,6 +5,8 @@ import { ObjectManager } from './ObjectManager'
 import { AnimationSystem } from './AnimationSystem'
 import { CollisionSystem } from './CollisionSystem'
 import { HeightmapCollider } from './HeightmapCollider'
+import { CollisionWorld } from './collision/CollisionWorld'
+import { hasEnvMetadata } from './collision/EnvElement'
 import { SHADERS, ShaderPath } from '../shaderImports'
 import objectPositionsConfig from '../config/objectPositions.json'
 
@@ -883,6 +885,8 @@ export class ObjectLoader {
     collisionMeshes: THREE.Mesh[]
     visibleMeshes: THREE.Mesh[]
     waterMeshes: THREE.Mesh[]
+    /** Typed collider world, when the GLB carries ic_* proxies (null = legacy heightmap path). */
+    colliderWorld: CollisionWorld | null
   }> {
     const collisionMeshes: THREE.Mesh[] = []
     const visibleMeshes: THREE.Mesh[] = []
@@ -1106,97 +1110,112 @@ export class ObjectLoader {
       visibleMeshes.push(mesh)
     }
 
-    // ── Classify collision meshes: ground vs wall/obstacle ─────────────────
-    // Flat/wide meshes → heightmap (terrain, ramps, stairs).
-    // Tall/narrow meshes → AABB wall colliders (trees, walls, buildings).
-    // Naming convention override: col_wall_*, col_stair_*, col_ground_*
-    const groundMeshes: THREE.Mesh[] = []
-    const wallMeshes: THREE.Mesh[] = []
-    const stairMeshes: THREE.Mesh[] = [] // walkable wall colliders
+    // ── Typed proxies (ic_* extras from scripts/blender/lib/ic_colliders) ─────
+    // When present they replace the heightmap + AABB classification below.
+    const typedMeshes = collisionMeshes.filter(hasEnvMetadata)
+    let colliderWorld: CollisionWorld | null = null
+    let groundMeshes: THREE.Mesh[] = []
+    let wallMeshes: THREE.Mesh[] = []
+    let stairMeshes: THREE.Mesh[] = []
+    if (typedMeshes.length > 0 && this.collisionSystem) {
+      model.updateMatrixWorld(true)
+      const t0 = performance.now()
+      colliderWorld = CollisionWorld.fromMeshes(typedMeshes)
+      this.collisionSystem.setWorld(colliderWorld)
+      console.log(`🧱 Typed colliders: ${colliderWorld.report()} — built in ${(performance.now() - t0).toFixed(0)} ms`)
+      for (const err of colliderWorld.errors) console.warn(`🧱 ${err}`)
+      const untyped = collisionMeshes.length - typedMeshes.length
+      if (untyped > 0) console.warn(`🧱 ${untyped} COL_* meshes without ic_kind were ignored`)
+    } else {
+      // ── Classify collision meshes: ground vs wall/obstacle ─────────────────
+      // Flat/wide meshes → heightmap (terrain, ramps, stairs).
+      // Tall/narrow meshes → AABB wall colliders (trees, walls, buildings).
+      // Naming convention override: col_wall_*, col_stair_*, col_ground_*
+      for (const cm of collisionMeshes) {
+        cm.updateMatrixWorld(true)
+        const name = cm.name.toLowerCase()
 
-    for (const cm of collisionMeshes) {
-      cm.updateMatrixWorld(true)
-      const name = cm.name.toLowerCase()
+        // Explicit naming overrides
+        if (name.includes('ground') || name.includes('floor') || name.includes('terrain')) {
+          groundMeshes.push(cm)
+          continue
+        }
+        if (name.includes('stair') || name.includes('ramp') || name.includes('platform')) {
+          stairMeshes.push(cm)
+          continue
+        }
+        if (name.includes('wall') || name.includes('tree') || name.includes('fence') || name.includes('pillar')) {
+          wallMeshes.push(cm)
+          continue
+        }
 
-      // Explicit naming overrides
-      if (name.includes('ground') || name.includes('floor') || name.includes('terrain')) {
-        groundMeshes.push(cm)
-        continue
-      }
-      if (name.includes('stair') || name.includes('ramp') || name.includes('platform')) {
-        stairMeshes.push(cm)
-        continue
-      }
-      if (name.includes('wall') || name.includes('tree') || name.includes('fence') || name.includes('pillar')) {
-        wallMeshes.push(cm)
-        continue
-      }
+        // Auto-classify by aspect ratio: tall & narrow → wall, flat & wide → ground
+        const cmBox = new THREE.Box3().setFromObject(cm)
+        const cmSize = cmBox.getSize(new THREE.Vector3())
+        const footprint = Math.max(cmSize.x, cmSize.z)
+        const heightRatio = cmSize.y / Math.max(footprint, 0.01)
 
-      // Auto-classify by aspect ratio: tall & narrow → wall, flat & wide → ground
-      const cmBox = new THREE.Box3().setFromObject(cm)
-      const cmSize = cmBox.getSize(new THREE.Vector3())
-      const footprint = Math.max(cmSize.x, cmSize.z)
-      const heightRatio = cmSize.y / Math.max(footprint, 0.01)
-
-      if (heightRatio > 1.2) {
-        // Taller than wide → wall / obstacle
-        wallMeshes.push(cm)
-      } else {
-        groundMeshes.push(cm)
-      }
-    }
-
-    console.log(`🧱 Collision classification: ${groundMeshes.length} ground, ${wallMeshes.length} wall, ${stairMeshes.length} stair/ramp`)
-
-    // ── Bake ground meshes into a heightmap for O(1) ground queries ──────
-    if (groundMeshes.length > 0 && this.collisionSystem) {
-      let totalTris = 0
-      for (const cm of groundMeshes) {
-        const geo = cm.geometry
-        if (geo.index) {
-          totalTris += geo.index.count / 3
+        if (heightRatio > 1.2) {
+          // Taller than wide → wall / obstacle
+          wallMeshes.push(cm)
         } else {
-          const pos = geo.getAttribute('position')
-          if (pos) totalTris += pos.count / 3
+          groundMeshes.push(cm)
         }
       }
-      console.log(`🗺️ Baking heightmap from ${groundMeshes.length} ground meshes (${totalTris} triangles)…`)
 
-      // Temporarily make collision meshes visible so the raycaster can hit them
-      for (const cm of groundMeshes) cm.visible = true
+      console.log(`🧱 Collision classification: ${groundMeshes.length} ground, ${wallMeshes.length} wall, ${stairMeshes.length} stair/ramp`)
 
-      // Create a temporary group containing only the collision meshes so
-      // HeightmapCollider doesn't raycast decorative geometry.
-      const collisionGroup = new THREE.Group()
-      collisionGroup.name = 'level-01-collision-bake'
-      const originalParents = groundMeshes.map(cm => cm.parent)
-      for (const cm of groundMeshes) collisionGroup.add(cm)
-      this.scene.add(collisionGroup)
-      collisionGroup.updateMatrixWorld(true)
+      // ── Bake ground meshes into a heightmap for O(1) ground queries ──────
+      if (groundMeshes.length > 0 && this.collisionSystem) {
+        let totalTris = 0
+        for (const cm of groundMeshes) {
+          const geo = cm.geometry
+          if (geo.index) {
+            totalTris += geo.index.count / 3
+          } else {
+            const pos = geo.getAttribute('position')
+            if (pos) totalTris += pos.count / 3
+          }
+        }
+        console.log(`🗺️ Baking heightmap from ${groundMeshes.length} ground meshes (${totalTris} triangles)…`)
 
-      // Resolution 64 → ~64×46 = ~3k raycasts. Bake stays under a few
-      // seconds even for 40k-triangle collision meshes.
-      const heightmap = await HeightmapCollider.fromObject(collisionGroup, 64, 'level-01')
-      this.collisionSystem.registerHeightmap(heightmap)
+        // Temporarily make collision meshes visible so the raycaster can hit them
+        for (const cm of groundMeshes) cm.visible = true
 
-      // Restore meshes back to their original parent (the GLB model)
-      for (let i = 0; i < groundMeshes.length; i++) {
-        const parent = originalParents[i]
-        if (parent) parent.add(groundMeshes[i])
+        // Create a temporary group containing only the collision meshes so
+        // HeightmapCollider doesn't raycast decorative geometry.
+        const collisionGroup = new THREE.Group()
+        collisionGroup.name = 'level-01-collision-bake'
+        const originalParents = groundMeshes.map(cm => cm.parent)
+        for (const cm of groundMeshes) collisionGroup.add(cm)
+        this.scene.add(collisionGroup)
+        collisionGroup.updateMatrixWorld(true)
+
+        // Resolution 64 → ~64×46 = ~3k raycasts. Bake stays under a few
+        // seconds even for 40k-triangle collision meshes.
+        const heightmap = await HeightmapCollider.fromObject(collisionGroup, 64, 'level-01')
+        this.collisionSystem.registerHeightmap(heightmap)
+
+        // Restore meshes back to their original parent (the GLB model)
+        for (let i = 0; i < groundMeshes.length; i++) {
+          const parent = originalParents[i]
+          if (parent) parent.add(groundMeshes[i])
+        }
+        this.scene.remove(collisionGroup)
+
+        for (const cm of groundMeshes) cm.visible = false
       }
-      this.scene.remove(collisionGroup)
 
-      for (const cm of groundMeshes) cm.visible = false
-    }
+      // ── Register wall / obstacle meshes as AABB colliders ────────────────
+      if (this.collisionSystem) {
+        if (wallMeshes.length > 0) {
+          this.collisionSystem.registerWallMeshes(wallMeshes, false)
+        }
+        if (stairMeshes.length > 0) {
+          this.collisionSystem.registerWallMeshes(stairMeshes, true)
+        }
+      }
 
-    // ── Register wall / obstacle meshes as AABB colliders ────────────────
-    if (this.collisionSystem) {
-      if (wallMeshes.length > 0) {
-        this.collisionSystem.registerWallMeshes(wallMeshes, false)
-      }
-      if (stairMeshes.length > 0) {
-        this.collisionSystem.registerWallMeshes(stairMeshes, true)
-      }
     }
 
     // Hide all collision meshes
@@ -1208,7 +1227,7 @@ export class ObjectLoader {
     console.log(`🏗️ level_01.glb loaded — ${meshChildren.length} meshes, ${collisionMeshes.length} collision-only (${groundMeshes.length} ground + ${wallMeshes.length} wall + ${stairMeshes.length} stair), size (${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)})`)
 
     if (waterMeshes.length) console.log(`🌊 level_01.glb water meshes: ${waterMeshes.map(m => m.name).join(', ')}`)
-    return { collisionMeshes, visibleMeshes, waterMeshes }
+    return { collisionMeshes, visibleMeshes, waterMeshes, colliderWorld }
   }
 
   // Get default scene configuration

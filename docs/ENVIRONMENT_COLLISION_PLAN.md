@@ -1,6 +1,23 @@
 # Environment & Collision Overhaul — Plan
 
-Status: **approved plan**. Nothing in this document is implemented yet.
+Status: **partly implemented** (2026-11-28).
+
+* **Done:**
+  * Blender proxy tooling (`scripts/blender/lib/ic_colliders`, workflow in
+    `scripts/blender/README.md`) and the `ic_*` authoring contract (§3.1).
+  * The `EnvElement` parser and a static `CollisionWorld` (`src/systems/collision/`).
+  * `CollisionSystem` used as a facade (`getGroundHeight(x, z, fromY?)`, capsule
+    push-out), and a player world-physics path (`PlayerController.updatePhysicsWorld`).
+  * NPC ground snaps probe from their feet, and `climbable` proxies feed `ClimbSystem`.
+* **Deviation:** the static world uses three's bundled `Octree` + `Capsule`
+  (`three/examples/jsm/math`) instead of `three-mesh-bvh`, so there is no new
+  dependency. Swap it in later if query cost grows.
+* **Not done yet:**
+  * The full `KinematicCharacterController` and snap-down tuning.
+  * Dynamic shapes, volumes (water/sand), and the debug Environment tab.
+  * `npm run env:validate`, and the camera on `CollisionWorld`.
+
+The legacy heightmap path still runs for GLBs without `ic_*` proxies.
 
 **Decisions (designer):**
 
@@ -331,7 +348,7 @@ whether a wall came from Blender or from JSON.
 
 ### 3.3 Tooling
 
-* **`scripts/ic_env_tools.py`** (Blender add-on or script):
+* **`scripts/blender/environments/ic_env_tools.py`** (Blender add-on or script):
   * Tag panel: kind, surface and tags dropdowns, and collection defaults.
   * *Generate proxies*: trunk capsules from a tree's lowest vertices, an OBB
     fitted to a selection, a convex hull, and a ramp for stairs.

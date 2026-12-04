@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { logger, LogModule } from './Logger'
 import { HeightmapCollider } from './HeightmapCollider'
+import { CollisionWorld } from './collision/CollisionWorld'
 
 export interface CollisionVolume {
   type: 'box' | 'sphere' | 'capsule'
@@ -53,6 +54,11 @@ export class CollisionSystem {
   private oceanFloorY = -2.0
   private oceanFloorActive = true
   private wallColliders: WallCollider[] = []     // AABB obstacles (trees, walls, buildings)
+  /** Typed proxy geometry from the level GLB (ic_* contract). Replaces heightmap + AABB walls when set. */
+  private world: CollisionWorld | null = null
+  private readonly _worldCorrected = new THREE.Vector3()
+  private readonly _worldNormal = new THREE.Vector3()
+  private readonly _worldSample = new THREE.Vector3()
   private raycaster: THREE.Raycaster = new THREE.Raycaster()
   private tempVector: THREE.Vector3 = new THREE.Vector3()
   private tempVector2: THREE.Vector3 = new THREE.Vector3()
@@ -105,6 +111,17 @@ export class CollisionSystem {
    * Register a pre-baked heightmap collider for fast ground-height queries.
    * Heightmaps are checked before raycasting against land meshes.
    */
+  public setWorld(world: CollisionWorld | null): void {
+    this.world = world
+    this.groundHeightCache.clear()
+    if (this.debugWireframeGroup) this.refreshDebugWireframes()
+  }
+
+  /** True when typed proxy colliders drive collision (multi-floor ground, capsule-vs-triangle walls). */
+  public hasWorld(): boolean { return this.world !== null }
+
+  public getWorld(): CollisionWorld | null { return this.world }
+
   public registerHeightmap(heightmap: HeightmapCollider): void {
     this.heightmaps.push(heightmap)
     logger.info(LogModule.COLLISION, `Registered heightmap "${heightmap.id}" (${heightmap.cols}×${heightmap.rows})`)
@@ -345,6 +362,9 @@ export class CollisionSystem {
    * Check collision with land meshes (optimized)
    */
   private checkLandCollision(volume: CollisionVolume, position: THREE.Vector3): CollisionResult {
+    if (this.world && volume.type === 'capsule') {
+      return this.checkCapsuleWorldCollision(volume, position)
+    }
     if (this.landMeshes.length === 0 && this.heightmaps.length === 0) {
       return {
         hasCollision: false,
@@ -369,6 +389,89 @@ export class CollisionSystem {
           correctedPosition: position.clone()
         }
     }
+  }
+
+  /**
+   * Capsule vs typed proxy world: triangle push-out, plus the AABB wall colliders
+   * that field interactables still register, plus the implicit ocean floor.
+   */
+  private checkCapsuleWorldCollision(volume: CollisionVolume, position: THREE.Vector3): CollisionResult {
+    const radius = volume.dimensions.x
+    const height = volume.dimensions.y
+    const corrected = this._worldCorrected.copy(position)
+    const normal = this._worldNormal.set(0, 0, 0)
+    let hit = false
+
+    const contact = this.world!.resolveCapsule(corrected, radius, height)
+    if (contact.hit) {
+      corrected.add(contact.push)
+      normal.copy(contact.push)
+      hit = true
+    }
+
+    // AABB wall colliders (interactables): sample bottom / centre / top spheres
+    if (this.wallColliders.length > 0) {
+      const half = height * 0.5 - radius
+      for (const dy of [-half, 0, half]) {
+        const p = this._worldSample.set(corrected.x, corrected.y + dy, corrected.z)
+        const r = this.pushOutOfWallBoxes(p, radius)
+        if (r) {
+          corrected.x += r.x
+          corrected.z += r.z
+          normal.x += r.x
+          normal.z += r.z
+          hit = true
+        }
+      }
+    }
+
+    // Implicit ocean floor (disabled while swimming via withoutOceanFloor)
+    if (this.oceanFloorActive) {
+      const feet = corrected.y - height * 0.5
+      if (feet < this.oceanFloorY) {
+        const lift = this.oceanFloorY - feet
+        corrected.y += lift
+        normal.y += lift
+        hit = true
+      }
+    }
+
+    if (!hit) {
+      return { hasCollision: false, penetrationDepth: 0, normal: this._noColNormal, correctedPosition: position }
+    }
+    const depth = normal.length()
+    if (depth > 1e-9) normal.divideScalar(depth)
+    else normal.set(0, 1, 0)
+    return { hasCollision: true, penetrationDepth: depth, normal, correctedPosition: corrected }
+  }
+
+  private readonly _wallPush = new THREE.Vector3()
+
+  /** Horizontal push-out of a sphere from non-walkable-top AABB wall colliders, or null. */
+  private pushOutOfWallBoxes(point: THREE.Vector3, radius: number): THREE.Vector3 | null {
+    let best = 0
+    for (const wall of this.wallColliders) {
+      const box = wall.box
+      if (
+        point.x + radius <= box.min.x || point.x - radius >= box.max.x ||
+        point.z + radius <= box.min.z || point.z - radius >= box.max.z ||
+        point.y - radius >= box.max.y || point.y + radius <= box.min.y
+      ) continue
+      if (wall.walkable && point.y >= box.max.y - radius) continue
+      const pushes: [number, number, number][] = [
+        [box.max.x - (point.x - radius), 1, 0],
+        [(point.x + radius) - box.min.x, -1, 0],
+        [box.max.z - (point.z - radius), 0, 1],
+        [(point.z + radius) - box.min.z, 0, -1],
+      ]
+      let [d, nx, nz] = pushes[0]
+      for (const q of pushes) if (q[0] < d) [d, nx, nz] = q
+      if (d > best) {
+        best = d
+        this._wallPush.set(nx * d, 0, nz * d)
+      }
+    }
+    return best > 0 ? this._wallPush : null
   }
 
   /**
@@ -933,13 +1036,50 @@ export class CollisionSystem {
   /**
    * Get ground height at position (public wrapper for debugging)
    */
-  public getGroundHeight(x: number, z: number): number {
+  public getGroundHeight(x: number, z: number, fromY?: number): number {
+    if (this.world) return this.getGroundHeightWorld(x, z, fromY ?? Infinity)
     return this.getGroundHeightOptimized(x, z)
   }
 
   /** Terrain height without the implicit ocean floor (-Infinity over open sea). */
-  public getSeabedHeight(x: number, z: number): number {
-    return this.withoutOceanFloor(() => this.getGroundHeightOptimized(x, z))
+  public getSeabedHeight(x: number, z: number, fromY?: number): number {
+    return this.withoutOceanFloor(() => this.getGroundHeight(x, z, fromY))
+  }
+
+  /**
+   * Highest walkable surface at or below fromY. Passing the caller's feet +
+   * max step height makes interiors and multi-floor buildings work: roofs and
+   * upper floors above the caller are ignored. With no fromY (Infinity) this is
+   * the top-most surface, like the legacy heightmap.
+   */
+  private getGroundHeightWorld(x: number, z: number, fromY: number): number {
+    let best = this.oceanFloorActive ? this.oceanFloorY : -Infinity
+    const hit = this.world!.probeGround(x, z, fromY)
+    if (hit && hit.y > best) best = hit.y
+
+    for (const hm of this.heightmaps) {
+      const h = hm.getHeight(x, z)
+      if (h !== null && h <= fromY && h > best) best = h
+    }
+    for (const wall of this.wallColliders) {
+      if (!wall.walkable) continue
+      const b = wall.box
+      if (x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z && b.max.y <= fromY && b.max.y > best) {
+        best = b.max.y
+      }
+    }
+    // Extra land meshes (debug climb cubes etc.) — cast down from fromY
+    if (this.landMeshObjects.length > 0) {
+      const startY = Number.isFinite(fromY) ? fromY : 500
+      this.tempVector.set(x, startY, z)
+      this.tempVector2.set(0, -1, 0)
+      this.raycaster.set(this.tempVector, this.tempVector2)
+      for (const i of this.raycaster.intersectObjects(this.landMeshObjects, true)) {
+        if (i.point.y > best) best = i.point.y
+        break
+      }
+    }
+    return best + this.groundHeightOffset
   }
 
   /**
@@ -1222,7 +1362,10 @@ export class CollisionSystem {
       line.position.copy(center)
       this.debugWireframeGroup.add(line)
     }
-    console.log(`🧱 Collision debug: ${this.landMeshes.length} land, ${this.heightmaps.length} heightmaps, ${this.wallColliders.length} walls, ${this.collidableObjects.size} objects`)
+    // ── Typed proxy colliders (coloured by kind) ──
+    if (this.world) this.debugWireframeGroup.add(this.world.getDebugGroup())
+
+    console.log(`🧱 Collision debug: ${this.world ? this.world.report() + ', ' : ''}${this.landMeshes.length} land, ${this.heightmaps.length} heightmaps, ${this.wallColliders.length} walls, ${this.collidableObjects.size} objects`)
 
     scene.add(this.debugWireframeGroup)
     return true

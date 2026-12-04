@@ -6,6 +6,9 @@ import { AnimationStateMachine, createNPCStateMachineConfig, AnimStateParams } f
 import { SHADERS } from '../shaderImports'
 import { logger, LogModule } from './Logger'
 
+/** Ground snap probes from feet + one step, so NPCs never pop onto roofs or canopies above them. */
+const NPC_STEP_PROBE = 0.7
+
 // ============================================================================
 // NPC TYPES
 // ============================================================================
@@ -270,7 +273,7 @@ export class NPCSystem {
 
       // Ground snap only while moving (same getGroundHeight as player)
       if (npc.animParams.speed > 0.1) {
-        const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z)
+        const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z, npc.position.y + NPC_STEP_PROBE)
         if (gH > -Infinity) npc.position.y = gH
       }
 

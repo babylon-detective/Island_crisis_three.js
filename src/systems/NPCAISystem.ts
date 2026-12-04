@@ -4,6 +4,9 @@ import { CollisionSystem } from './CollisionSystem'
 import { CharacterAnimationSystem } from './CharacterAnimationSystem'
 import { logger, LogModule } from './Logger'
 
+/** Ground snap probes from feet + one step, so NPCs never pop onto roofs or canopies above them. */
+const NPC_STEP_PROBE = 0.7
+
 // ============================================================================
 // NPC AI — lightweight behaviour layer
 // ============================================================================
@@ -237,7 +240,7 @@ export class NPCAISystem {
     npc.velocity.copy(dir).multiplyScalar(this.cfg.walkSpeed)
     npc.position.x += npc.velocity.x * dt
     npc.position.z += npc.velocity.z * dt
-    const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z)
+    const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z, npc.position.y + NPC_STEP_PROBE)
     if (gH > -Infinity) npc.position.y = gH
     npc.rotation = Math.atan2(dir.x, dir.z)
     npc.animParams.speed = this.cfg.walkSpeed
@@ -276,7 +279,7 @@ export class NPCAISystem {
     npc.velocity.copy(dir).multiplyScalar(this.cfg.walkSpeed)
     npc.position.x += npc.velocity.x * dt
     npc.position.z += npc.velocity.z * dt
-    const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z)
+    const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z, npc.position.y + NPC_STEP_PROBE)
     if (gH > -Infinity) npc.position.y = gH
     npc.rotation = Math.atan2(dir.x, dir.z)
     npc.animParams.speed = this.cfg.walkSpeed

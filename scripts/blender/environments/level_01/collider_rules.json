@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "source_collections": ["Land Elements"],
+  "legacy_hide": ["COL_Static"],
+  "defaults": { "surface": "stone", "tags": [] },
+  "rules": [
+    { "match": ["leaves*", "Handle_*", "CTRL_*"], "fit": "skip" },
+
+    { "match": ["Wall*"], "kind": "wall", "fit": "aabb", "tags": ["climbable"] },
+    { "match": ["Column_box_*"], "kind": "pillar", "fit": "aabb" },
+    { "match": ["Column", "Column.*"], "kind": "pillar", "fit": "cylinder", "segments": 12 },
+    { "match": ["DoorFrame*", "Window*"], "kind": "wall", "fit": "islands_box", "min_size": 0.15, "rotate_search": true },
+    { "match": ["Pavilion"], "kind": "roof", "fit": "copy" },
+
+    { "match": ["Plane.0*"], "kind": "floor", "fit": "aabb", "min_thickness": 0.2, "tags": ["walkable-top"] },
+    { "match": ["GD_mesh*"], "kind": "platform", "fit": "islands_box", "min_thickness": 0.2, "rotate_search": true },
+    { "match": ["Tiles"], "kind": "floor", "fit": "copy" },
+    { "match": ["Stairs"], "kind": "stair", "fit": "copy" },
+
+    { "match": ["Landscape.001"], "kind": "terrain", "fit": "decimate", "target_tris": 4000, "surface": "sand" },
+    { "match": ["Landscape", "Landscape_plane", "Central Plane"], "kind": "terrain", "fit": "copy", "surface": "grass" },
+
+    { "match": ["rock.*"], "kind": "rock", "fit": "convex", "max_faces": 64, "tags": ["climbable"] },
+
+    { "match": ["Trees group"], "kind": "trunk", "fit": "trunks", "mode": "tall", "min_island_height": 15.0,
+      "capsule_height": 6.0, "surface": "wood" },
+    { "match": ["tree", "tree.*"], "kind": "trunk", "fit": "trunks", "mode": "single", "capsule_height": 8.0,
+      "surface": "wood" }
+  ]
+}
