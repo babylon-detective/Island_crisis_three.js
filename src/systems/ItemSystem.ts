@@ -362,6 +362,35 @@ export class ItemSystem {
 
   // ── Inventory mutations ───────────────────────────────────────────────────
 
+  /** Save-slot snapshot: stacks by id + equipped slots (SaveSystem participant). */
+  exportState(): { inventory: Array<{ id: string; qty: number }>; equipped: Partial<Record<EquipSlot, string>> } {
+    return {
+      inventory: this.inventory.map(s => ({ id: s.item.id, qty: s.quantity })),
+      equipped: { ...this.equipped },
+    }
+  }
+
+  importState(state: { inventory?: Array<{ id: string; qty: number }>; equipped?: Partial<Record<EquipSlot, string>> } | null | undefined): void {
+    this.inventory = []
+    for (const e of state?.inventory ?? []) {
+      const def = this.catalogue[e.id]
+      if (!def || !(e.qty > 0)) continue
+      this.inventory.push({ item: def, quantity: def.stackable ? Math.min(e.qty, def.maxStack) : 1 })
+    }
+    this.equipped = { ...(state?.equipped ?? {}) }
+    this.saveEquipped()
+    this.notifyChange()
+  }
+
+  /** Empty the bag and unequip everything (new game; the caller adds starters). */
+  resetInventory(): void {
+    this.inventory = []
+    this.equipped = {}
+    this.saveEquipped()
+    this.notifyChange()
+  }
+
+
   /** Add qty of an item (by catalogue id). Returns true on success. */
   addItem(itemId: string, qty: number = 1): boolean {
     const def = this.catalogue[itemId]

@@ -26,6 +26,7 @@ export const ENEMY_STATS: Record<NPCClass, CombatStats> = {
   orange: { maxHP: 40, atk: 8, def: 4, spd: 3 },
   purple: { maxHP: 26, atk: 3, def: 2, spd: 6 },
   yellow: { maxHP: 28, atk: 5, def: 2, spd: 10 },
+  white:  { maxHP: 99, atk: 0, def: 9, spd: 1 }, // the Keeper — talk only
 }
 
 export const TURN_TUNING = {

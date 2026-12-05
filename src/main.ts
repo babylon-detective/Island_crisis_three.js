@@ -55,7 +55,17 @@ import { PlayerStatsSystem } from './systems/PlayerStatsSystem'
 import { InventoryDisplay } from './systems/InventoryDisplay'
 import { SoundSystem } from './systems/SoundSystem'
 import { MoonCycle, type MoonPhase } from './systems/MoonCycle'
-import { PartyRoster, ALLY_DEFS, ALLY_IDS, type AllyId, type AllyDefinition } from './systems/party/PartyRoster'
+import { PartyRoster, ALLY_DEFS, ALLY_IDS, type AllyId, type AllyDefinition, type MemberId, memberColor } from './systems/party/PartyRoster'
+import { LeaderSwap } from './systems/party/LeaderSwap'
+import { createPartyMenuCard } from './systems/party/PartyMenuCard'
+import { spinTurntable } from './systems/party/PartyTurntable'
+import { SaveSystem } from './systems/save/SaveSystem'
+import { SavePointSystem, KEEPER_NPC_ID, type SavePointConfig } from './systems/save/SavePointSystem'
+import { openSlotPicker, isSlotPickerOpen } from './systems/save/SlotPicker'
+import { anySaves, lastUsedSlot, listSlotMeta, formatPlaytime } from './systems/save/SaveSlots'
+import type { InteractableSpec } from './systems/abilities/FieldInteractables'
+import savePointConfig from './config/save-points.json'
+import partyTrialsConfig from './config/party-trials.json'
 import { MoonPhaseHUD } from './systems/MoonPhaseHUD'
 import { ClimbSystem } from './systems/ClimbSystem'
 import { WaterSystem } from './systems/WaterSystem'
@@ -984,6 +994,14 @@ class IntegratedThreeJSApp {
   private moonHUD: MoonPhaseHUD | null = null
   /** Recruitable allies (Ember / Vesper / Sol) — see docs/PARTY_AND_TURNS.md. */
   private partyRoster: PartyRoster = new PartyRoster()
+  /** Field leader body swap + unique field kits (O / U, RB / LB, ⇄ chip). */
+  private leaderSwap: LeaderSwap | null = null
+  /** Classic save points: 5 slots, recorded at the white Keeper (docs/SAVE_SYSTEM.md). */
+  private saveSystem: SaveSystem = new SaveSystem()
+  private savePoints: SavePointSystem | null = null
+  private playtimeSec = 0
+  /** Resolves once NPCs, battle, items, abilities and the Keeper exist (boot applies the save after it). */
+  private npcReady: Promise<void> = Promise.resolve()
   private climbSystem: ClimbSystem | null = null
 
   // Pause system
@@ -1177,6 +1195,11 @@ class IntegratedThreeJSApp {
       if (this.isGamepadInputActive(input)) {
         this.setActiveInputMode('gamepad')
       }
+      // The save slot picker polls the pad itself; keep the world neutral.
+      if (isSlotPickerOpen()) {
+        this.playerController.handleGamepadInput(this.getNeutralGamepadInput())
+        return
+      }
       // Global pause is the top layer: only Start passes through (PauseOverlay polls its own nav).
       if (this.pauseManager.getPaused()) {
         this.playerController.handleGamepadInput(this.getNeutralGamepadInput())
@@ -1210,6 +1233,10 @@ class IntegratedThreeJSApp {
       // handled these when it closed something this frame (modalConsumed).
       if (!modalConsumed && input.quickMenuPressed) this.toggleQuickMenu('gamepad')
       if (!modalConsumed && input.systemMenuPressed) this.toggleSystemMenu('gamepad')
+      // RB / LB — cycle the field party leader (keyboard O / U)
+      if (!modalActive && !modalConsumed && (input.leaderNextPressed || input.leaderPrevPressed)) {
+        this.leaderSwap?.cycle(input.leaderNextPressed ? 1 : -1, 'gamepad')
+      }
     })
     this.inputSystem.addHandler(this.gamepadHandler)
     
@@ -1259,8 +1286,9 @@ class IntegratedThreeJSApp {
     // Character animation system — bones renamed in Blender to match UAL naming
     this.initCharacterAnimations()
 
-    // NPC crowd system — spawn 33 NPCs after animations are registered
-    this.initNPCSystem()
+    // NPC crowd system — spawn 33 NPCs after animations are registered.
+    // initializeGame() awaits npcReady before applying START / CONTINUE.
+    this.npcReady = this.initNPCSystem()
     
     // Configure adaptive quality system
     adaptiveQuality.setCallback((tier, settings) => this.applyQualitySettings(tier, settings))
@@ -1494,21 +1522,38 @@ class IntegratedThreeJSApp {
         roster: this.partyRoster,
         playSfx: id => this.soundSystem?.playUISfx(id),
       }), 4)
+      // PARTY — rotate through members on a 3D turntable: stats, battle abilities, field kit, LEAD
+      {
+        const abilities = this.abilityRuntime.abilities
+        this.menuSystem.addCard(createPartyMenuCard({
+          roster: this.partyRoster,
+          abilities,
+          getPlayerHP: () => ({ hp: this.playerStats.getHP(), max: this.playerStats.getMaxHP() }),
+          getPlayerLevel: () => this.battleSystem?.getPlayerLevel() ?? 1,
+          createModel: look => this.npcSystem?.createPreviewModel(look as never) ?? null,
+          getIdleClip: () => {
+            const ids = [...ALLY_IDS.map(id => ALLY_DEFS[id].npcId), ...(this.npcSystem?.getAllNPCs().map(n => n.id) ?? [])]
+            for (const id of ids) {
+              const clip = this.characterAnimationSystem.getAction(id, 'idle')?.getClip()
+              if (clip) return clip
+            }
+            return null
+          },
+          setLeader: (id: MemberId) => !this.playerController.isSwimming() && (this.leaderSwap?.setLeader(id, true) ?? false),
+          playSfx: id => this.soundSystem?.playUISfx(id),
+        }), 1)
+      }
       this.menuSystem.setInputMode(this.activeInputMode)
       // Universal confirm/fight must not leak into the world while a menu owns input.
       this.playerController.setContextInputBlocker(() =>
         (this.inventoryDisplay?.isInventoryActive() ?? false) ||
         (this.menuSystem?.isMenuActive() ?? false) ||
         (this.abilityRuntime?.isPickerOpen() ?? false) ||
+        isSlotPickerOpen() ||
         this.pauseManager.getPaused())
 
-      // Give the player some starter items for testing
-      this.itemSystem.addItem('potion', 3)
-      this.itemSystem.addItem('ether', 1)
-      this.itemSystem.addItem('antidote', 2)
-      this.itemSystem.addItem('iron_sword', 1)
-      this.itemSystem.addItem('slingshot', 1)
-      this.itemSystem.addItem('old_key', 1)
+      // Starter items (a new journey resets to these; CONTINUE replaces them)
+      this.giveStarterItems()
 
       // Item placement: loot tables + spawn points are data, never hardcoded to an object/location.
       // See docs/ITEM_SYSTEM.md for the full Item Definition / Spawn Point / Loot Table architecture.
@@ -1563,6 +1608,9 @@ class IntegratedThreeJSApp {
 
       // Register sample dialogue trees for a handful of NPCs
       this.registerSampleDialogues()
+
+      // Save Keeper, party trials, field leader swap, save participants
+      await this.setupSaveAndParty()
 
       console.log('✅ NPC systems initialized (10 NPCs, AI, dialogue)')
     } catch (error) {
@@ -1648,6 +1696,342 @@ class IntegratedThreeJSApp {
     this.refreshRecruitDialogue(id)
   }
 
+  // ==========================================================================
+  // SAVE POINTS + FIELD LEADER (docs/SAVE_SYSTEM.md, docs/PARTY_AND_TURNS.md)
+  // ==========================================================================
+
+  private giveStarterItems(): void {
+    this.itemSystem.addItem('potion', 3)
+    this.itemSystem.addItem('ether', 1)
+    this.itemSystem.addItem('antidote', 2)
+    this.itemSystem.addItem('iron_sword', 1)
+    this.itemSystem.addItem('slingshot', 1)
+    this.itemSystem.addItem('old_key', 1)
+  }
+
+  /** Spawns the Keeper, the party trials and the leader swap, then registers save participants. */
+  private async setupSaveAndParty(): Promise<void> {
+    if (!this.npcSystem || !this.abilityRuntime || !this.battleSystem) return
+    const abilities = this.abilityRuntime.abilities
+
+    // ── Field leader (body swap) ──
+    this.leaderSwap = new LeaderSwap({
+      roster: this.partyRoster,
+      npcSystem: this.npcSystem,
+      abilities,
+      field: abilities.getField(),
+      getPlayerBody: () => this.playerController.getMesh() ?? null,
+      getPlayerPosition: () => this.playerController.getPosition(),
+      syncPartyMembers: () => this.battleSystem?.syncPartyMembers(),
+      canSwap: () => this.canUseFieldAbilities() && !this.playerController.isSwimming() &&
+        !(this.abilityRuntime?.isCasting() ?? false) && !isSlotPickerOpen(),
+      toast: (msg, tone) => this.abilityRuntime?.hud.toast(msg, tone ?? 'info'),
+      puff: (pos, color) => this.spawnPuff(pos, color),
+      playSfx: id => this.soundSystem?.playUISfx(id),
+      onLeaderChanged: (leader, prev) => {
+        for (const id of [leader, prev]) if (id !== 'player') this.refreshRecruitDialogue(id)
+      },
+    })
+    this.battleSystem.onBattleLifecycle(phase => this.leaderSwap?.setSuspended(phase === 'start'))
+    ;(window as unknown as Record<string, unknown>).lead = (id?: MemberId) => {
+      if (id) this.leaderSwap?.setLeader(id)
+      return `Leader: ${this.partyRoster.getLeader()} · candidates: ${this.partyRoster.getLeaderCandidates().join(', ')}`
+    }
+
+    // ── Party trials (puzzles for each ally's field kit) ──
+    this.spawnPartyTrials()
+
+    // ── The Keeper ──
+    const holo = this.objectManager.getObject('hologram')
+    this.savePoints = new SavePointSystem({
+      scene: this.scene,
+      npcSystem: this.npcSystem,
+      config: savePointConfig as SavePointConfig,
+      groundAt: (x, z) => this.findDryGround(x, z),
+      getPlayerPosition: () => this.playerController.getPosition(),
+      getCamera: () => this.cameraManager.getCamera(),
+      hasFlag: f => this.gameFlags.hasFlag(f),
+      questStage: q => this.gameFlags.getQuestStage(q),
+      isRecruited: id => ALLY_IDS.includes(id as AllyId) && this.partyRoster.isRecruited(id as AllyId),
+      partySize: () => this.partyRoster.getMemberIds(false).length,
+      level: () => this.battleSystem?.getPlayerLevel() ?? 1,
+      hologram: holo ? {
+        mesh: holo.mesh as THREE.Mesh,
+        claim: () => {
+          this.animationSystem.removeAnimationsForObject(holo.mesh)
+          if (holo.shadowMesh) this.animationSystem.removeAnimationsForObject(holo.shadowMesh)
+          holo.mesh.rotation.set(0, 0, 0)
+          this.objectManager.lockObject('hologram', true)
+        },
+      } : null,
+    })
+    await this.savePoints.spawn()
+    this.refreshKeeperDialogue()
+    window.addEventListener('dialogue-ended', (e: Event) => {
+      if ((e as CustomEvent<{ npcId: string | null }>).detail?.npcId === KEEPER_NPC_ID) this.savePoints?.setTalking(false)
+    })
+
+    this.registerSaveParticipants()
+
+    // Console: save(n) / load(n) / slots() / keeper() / keeperGo(id) / keeperHere(id, label) / keeperJSON()
+    const w = window as unknown as Record<string, unknown>
+    w.save = (slot = 1) => this.saveSystem.save(slot) ? `Recorded in slot ${slot}.` : 'Save failed.'
+    w.load = (slot = 1) => this.saveSystem.load(slot) ? `Restored slot ${slot}.` : `Slot ${slot} is empty.`
+    w.slots = () => listSlotMeta().map((m, i) =>
+      `${i + 1}: ${m ? `${m.location} · Lv ${m.level} · ${formatPlaytime(m.playtimeSec)} · ${new Date(m.savedAt).toLocaleString()}` : '— empty —'}`).join('\n')
+    w.keeper = () => this.savePoints?.describe()
+    w.keeperGo = (id: string | null) => this.savePoints?.force(id)
+    w.keeperHere = (id: string, label?: string) => {
+      const json = this.savePoints?.setAnchorHere(id, label) ?? ''
+      try { void navigator.clipboard?.writeText(json) } catch { /* ignore */ }
+      return `${json}\n(copied — paste into src/config/save-points.json "anchors")`
+    }
+    w.keeperJSON = () => this.savePoints?.exportConfigJSON()
+  }
+
+  private spawnPartyTrials(): void {
+    const field = this.abilityRuntime?.abilities.getField()
+    if (!field) return
+    type Piece = { id: string; kind: string; dx: number; dz: number; hidden?: boolean; data?: Record<string, unknown> }
+    const trials = (partyTrialsConfig as unknown as { trials: Array<{ id: string; origin: [number, number]; pieces: Piece[] }> }).trials
+    for (const t of trials) {
+      const origin = this.findDryGround(t.origin[0], t.origin[1])
+      const specs: InteractableSpec[] = t.pieces.map(p => {
+        const x = origin.x + p.dx
+        const z = origin.z + p.dz
+        const g = this.collisionSystem.getGroundHeight(x, z)
+        return { id: p.id, kind: p.kind, x, z, y: g > -Infinity ? g : origin.y, hidden: p.hidden, data: p.data as InteractableSpec['data'] }
+      })
+      field.spawnMany(specs)
+    }
+  }
+
+  /** Each system that owns progress — applied in this order on load / new game. */
+  private registerSaveParticipants(): void {
+    const save = this.saveSystem
+    const abilities = this.abilityRuntime!.abilities
+    const field = abilities.getField()
+
+    save.register({
+      key: 'items',
+      capture: () => this.itemSystem.exportState(),
+      restore: d => this.itemSystem.importState(d as never),
+      reset: () => { this.itemSystem.resetInventory(); this.giveStarterItems() },
+    })
+    save.register({
+      key: 'abilities',
+      capture: () => abilities.exportState(),
+      restore: d => abilities.importState(d as never),
+      reset: () => abilities.resetState(),
+    })
+    save.register({
+      key: 'flags',
+      capture: () => this.gameFlags.exportState(),
+      restore: d => this.gameFlags.importState(d as never),
+      reset: () => this.gameFlags.reset(),
+    })
+    save.register({
+      key: 'progress',
+      capture: () => ({ level: this.battleSystem?.getPlayerLevel() ?? 1, exp: this.battleSystem?.getExperience() ?? 0 }),
+      restore: d => { const p = d as { level?: number; exp?: number }; this.battleSystem?.setProgress(p.level ?? 1, p.exp ?? 0) },
+      reset: () => this.battleSystem?.setProgress(1, 0),
+    })
+    save.register({
+      key: 'moon',
+      capture: () => this.moonCycle.exportState(),
+      restore: d => this.moonCycle.importState(d as never),
+      reset: () => this.moonCycle.reset(),
+    })
+    save.register({
+      key: 'party',
+      capture: () => this.partyRoster.exportState(),
+      restore: d => this.partyRoster.importState(d as never),
+      reset: () => this.partyRoster.dismissAll(),
+    })
+    save.register({
+      key: 'field',
+      capture: () => field?.exportSpecs().filter(s => s.id?.startsWith('trial-')) ?? [],
+      restore: d => { this.spawnPartyTrials(); field?.importStates((d as InteractableSpec[]) ?? []) },
+      reset: () => this.spawnPartyTrials(),
+    })
+    save.register({
+      key: 'keeper',
+      capture: () => this.savePoints?.exportState() ?? null,
+      restore: d => this.savePoints?.importState(d as never),
+      reset: () => this.savePoints?.reset(),
+    })
+    save.register({
+      key: 'player',
+      capture: () => {
+        const p = this.playerController.getPosition()
+        return { pos: [p.x, p.y, p.z], yaw: this.playerController.getFacingYaw(), hp: this.playerStats.getHP() }
+      },
+      restore: d => {
+        const s = d as { pos?: [number, number, number]; yaw?: number; hp?: number }
+        if (s.pos) this.playerController.setPosition(new THREE.Vector3(s.pos[0], s.pos[1] + 0.05, s.pos[2]))
+        if (typeof s.yaw === 'number') this.playerController.setFacingYaw(s.yaw)
+        this.playerStats.setHP(Math.max(1, s.hp ?? this.playerStats.getMaxHP()))
+      },
+      reset: () => {
+        const g = this.findDryGround(0, 0)
+        this.playerController.setPosition(new THREE.Vector3(g.x, g.y + 0.95, g.z))
+        this.playerController.setFacingYaw(0)
+        this.playerStats.setHP(this.playerStats.getMaxHP())
+      },
+    })
+    save.register({
+      key: 'time',
+      capture: () => ({ playtimeSec: Math.floor(this.playtimeSec) }),
+      restore: d => { this.playtimeSec = (d as { playtimeSec?: number })?.playtimeSec ?? 0 },
+      reset: () => { this.playtimeSec = 0 },
+    })
+
+    save.setMetaProvider(() => ({
+      playtimeSec: Math.floor(this.playtimeSec),
+      level: this.battleSystem?.getPlayerLevel() ?? 1,
+      location: this.savePoints?.getCurrentAnchor()?.label ?? '',
+      keeperId: this.savePoints?.getCurrentAnchor()?.id ?? '',
+      moonPhase: this.moonCycle.getPhase(),
+      members: (() => {
+        const leader = this.partyRoster.getLeader()
+        const ids = this.partyRoster.getMemberIds(true)
+        return [leader, ...ids.filter(m => m !== leader)].map(memberColor)
+      })(),
+      gold: this.itemSystem.findSlot('gold_coin')?.quantity ?? 0,
+    }))
+
+    // After any load / new journey: dialogues, followers, leader looks, camera.
+    save.onEvent(e => {
+      if (e.type === 'saved') return
+      for (const id of ALLY_IDS) this.refreshRecruitDialogue(id)
+      this.refreshKeeperDialogue()
+      this.applyPartyFollowers()
+      // Allies not travelling with you go back to where they were found.
+      for (const id of ALLY_IDS) {
+        if (this.partyRoster.isFollowing(id)) continue
+        const [x, z] = IntegratedThreeJSApp.RECRUIT_SPOTS[id]
+        this.npcAISystem?.setHome(ALLY_DEFS[id].npcId, this.findDryGround(x, z))
+      }
+      this.leaderSwap?.refresh()
+      if (this.npcAISystem) {
+        this.npcAISystem.setPlayerPosition(this.playerController.getPosition())
+        this.npcAISystem.setPlayerYaw(this.playerController.getFacingYaw())
+        this.npcAISystem.regroupParty()
+      }
+      this.playerController.flushKeys()
+    })
+  }
+
+  /** Called by initializeGame(): START → fresh journey, CONTINUE → slot. */
+  public async applyBoot(isNewGame: boolean, slot: number, onProgress?: (text: string) => void): Promise<void> {
+    onProgress?.(isNewGame ? 'Preparing a new journey...' : 'Remembering the journey...')
+    await this.npcReady
+    if (!isNewGame && slot && this.saveSystem.load(slot)) return
+    if (!isNewGame) console.warn(`💾 Slot ${slot} could not be loaded — starting a new journey.`)
+    this.saveSystem.newGame()
+  }
+
+  /** The Keeper's talk-only dialogue: record / remember / rest. */
+  private refreshKeeperDialogue(): void {
+    if (!this.dialogueManager) return
+    const D = DialogueManager
+    const end = () => this.dialogueManager?.endDialogue()
+    const after = (fn: () => void) => { end(); window.setTimeout(fn, 450) }
+    const speaker = 'Keeper'
+    const visited = this.savePoints?.exportState().visited.length ?? 0
+    const greet = visited > 1
+      ? '“Again you find me, traveller. The island moves; so do I. What shall I keep?”'
+      : '“A traveller. I keep what the island would forget — your steps, your companions, your scars. What shall I keep?”'
+    this.dialogueManager.registerTree(D.createTree('tree-keeper', 'greet', [
+      D.node('greet', greet, [
+        D.choice('Record the journey.', undefined, undefined, () => after(() => this.openRecordJourney()), 'neutral'),
+        D.choice('Remember a journey.', undefined, () => anySaves(), () => after(() => this.openRememberJourney()), 'neutral'),
+        D.choice('Let us rest.', 'rested', undefined, () => this.restAtKeeper(), 'neutral'),
+        D.choice('Who are you?', 'lore', undefined, undefined, 'neutral'),
+        D.choice('Farewell.', undefined, undefined, end, 'escape'),
+      ], { speaker, onEnter: () => this.savePoints?.setTalking(true) }),
+      D.node('rested', 'Light gathers around your party. Wounds close; the fallen rise.', [], { speaker, isTerminal: true }),
+      D.node('lore', '“I was a lighthouse once — or the memory of one. I hold the island\'s record. Where you have been, I can follow.”', [
+        D.choice('Record the journey.', undefined, undefined, () => after(() => this.openRecordJourney()), 'neutral'),
+        D.choice('Farewell.', undefined, undefined, end, 'escape'),
+      ], { speaker }),
+    ]), KEEPER_NPC_ID)
+  }
+
+  private restAtKeeper(): void {
+    this.playerStats.setHP(this.playerStats.getMaxHP())
+    this.partyRoster.restoreAll()
+    const a = this.abilityRuntime?.abilities
+    a?.setEP(a.getMaxEP())
+    this.savePoints?.burst()
+    this.soundSystem.playJingle('stats')
+  }
+
+  private openRecordJourney(): void {
+    this.playerController.flushKeys()
+    openSlotPicker({
+      mode: 'save',
+      title: 'RECORD THE JOURNEY',
+      highlight: this.saveSystem.getCurrentSlot() || lastUsedSlot(),
+      playSfx: id => this.soundSystem?.playUISfx(id),
+      onPick: slot => {
+        if (this.saveSystem.save(slot)) {
+          this.savePoints?.burst()
+          this.soundSystem.playJingle('stats')
+          this.abilityRuntime?.hud.toast(`Journey recorded · Slot ${slot}`, 'ok')
+        } else {
+          this.abilityRuntime?.hud.toast('The record failed — storage is unavailable.', 'fail')
+        }
+      },
+    })
+  }
+
+  private openRememberJourney(): void {
+    this.playerController.flushKeys()
+    openSlotPicker({
+      mode: 'load',
+      title: 'REMEMBER A JOURNEY',
+      highlight: this.saveSystem.getCurrentSlot() || lastUsedSlot(),
+      confirmLoad: 'Return to that memory? Anything since your last record is lost.',
+      playSfx: id => this.soundSystem?.playUISfx(id),
+      onPick: slot => this.fadeThrough(() => {
+        if (this.saveSystem.load(slot)) this.abilityRuntime?.hud.toast(`Journey remembered · Slot ${slot}`, 'ok')
+      }),
+    })
+  }
+
+  /** Fade to white, run `fn`, fade back (in-game loads). */
+  private fadeThrough(fn: () => void): void {
+    const el = document.createElement('div')
+    el.style.cssText = 'position:fixed;inset:0;z-index:11000;background:#f4f7ff;opacity:0;transition:opacity 0.45s ease;pointer-events:all;'
+    document.body.appendChild(el)
+    requestAnimationFrame(() => { el.style.opacity = '1' })
+    window.setTimeout(() => {
+      try { fn() } catch (err) { console.error('💾 load failed', err) }
+      window.setTimeout(() => {
+        el.style.opacity = '0'
+        window.setTimeout(() => el.remove(), 500)
+      }, 250)
+    }, 480)
+  }
+
+  /** Small coloured puff (leader swap). */
+  private spawnPuff(pos: THREE.Vector3, color: string): void {
+    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(color), transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending })
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.5, 16, 12), mat)
+    mesh.position.copy(pos)
+    this.scene.add(mesh)
+    const start = performance.now()
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / 450)
+      mesh.scale.setScalar(0.4 + t * 2.2)
+      mat.opacity = 0.7 * (1 - t)
+      if (t < 1) requestAnimationFrame(tick)
+      else { this.scene.remove(mesh); mesh.geometry.dispose(); mat.dispose() }
+    }
+    requestAnimationFrame(tick)
+  }
+
   /** Sol's task: defeat three red hostiles. */
   private static readonly SOL_KILLS_NEEDED = 3
 
@@ -1676,6 +2060,17 @@ class IntegratedThreeJSApp {
     const end = () => this.dialogueManager?.endDialogue()
     const register = (start: string, nodes: ReturnType<typeof D.node>[]) =>
       this.dialogueManager!.registerTree(D.createTree(`tree-${def.npcId}`, start, nodes), def.npcId)
+
+    if (this.partyRoster.isRecruited(id) && this.partyRoster.getLeader() === id) {
+      // While this ally leads, their body in the line shows the Player.
+      register('swap', [
+        D.node('swap', `(You fall in behind ${def.name}.) “Your call, ${def.name}. Want me back up front?”`, [
+          D.choice('Take the lead back.', undefined, undefined, () => { end(); this.leaderSwap?.setLeader('player', true) }, 'neutral'),
+          D.choice(`Keep leading, ${def.name}.`, undefined, undefined, end, 'escape'),
+        ], { speaker: 'You' }),
+      ])
+      return
+    }
 
     if (this.partyRoster.isRecruited(id)) {
       const following = this.partyRoster.isFollowing(id)
@@ -3332,6 +3727,13 @@ void main() {
             event.preventDefault()
           }
           break
+        case 'o':
+        case 'u':
+          // O / U (gamepad RB / LB) — next / previous field party leader (body swap).
+          if (!event.repeat && !(event.target instanceof HTMLInputElement) && this.gameplayInputEnabled) {
+            if (this.leaderSwap?.cycle(event.key.toLowerCase() === 'o' ? 1 : -1, 'keyboard')) event.preventDefault()
+          }
+          break
       }
     })
   }
@@ -3770,6 +4172,7 @@ void main() {
       // Update player controller (physics, movement, collision)
       // Menu / navigation inventory / item pickup: world simulation frozen, clock + UI keep running.
       const inMenu = (this.menuSystem?.isMenuActive() ?? false) ||
+        isSlotPickerOpen() ||
         (this.inventoryDisplay?.freezesWorld() ?? false) ||
         (this.abilityRuntime?.isPickerOpen() ?? false) ||
         (this.itemPickupSystem?.isBusy() ?? false)
@@ -3861,6 +4264,13 @@ void main() {
           const exploring = !inDialogue && !inBattle && !inMenu && !this.pauseManager.getPaused()
           this.abilityRuntime.update(exploring ? deltaTime : 0, exploring)
         }
+        {
+          const exploring = !inDialogue && !inBattle && !inMenu && !this.pauseManager.getPaused()
+          if (!this.pauseManager.getPaused()) this.playtimeSec += deltaTime
+          this.savePoints?.update(deltaTime, exploring)
+          if (exploring) this.leaderSwap?.update(deltaTime)
+          this.leaderSwap?.setChipVisible(exploring && this.gameplayInputEnabled)
+        }
         if (this.inventoryDisplay?.isInventoryActive()) {
           this.inventoryDisplay.update(deltaTime)
         }
@@ -3883,6 +4293,8 @@ void main() {
       // Update shader material uniforms for all ObjectManager objects
       this.objectManager.getAllObjects().forEach((managedObject) => {
         const mesh = managedObject.mesh
+        // The hologram is the save Keeper's halo — KeeperEffects drives its uniforms.
+        if (managedObject.id === 'hologram' && this.savePoints) return
         if (mesh.material instanceof THREE.ShaderMaterial && mesh.material.uniforms) {
           // Only update if uniforms exist
           if (mesh.material.uniforms.uTime) {
@@ -4107,6 +4519,8 @@ void main() {
 
     // System Menu: ◀▶ cards, ▲▼ rows, A select, Y close.
     if (this.menuSystem?.isMenuActive()) {
+      // Right stick turns the PARTY card turntable.
+      if (Math.abs(input.camera.x) > 0.2) spinTurntable(input.camera.x * 0.06)
       if (input.navigateX !== 0) this.menuSystem.handleCardNavigate(input.navigateX > 0 ? 1 : -1)
       if (input.navigateY !== 0) this.menuSystem.handleRowNavigate(input.navigateY > 0 ? -1 : 1)
       if (input.confirmPressed) this.menuSystem.handleConfirm()
@@ -4495,7 +4909,7 @@ export {
 }
 
 // Export initialization function for titlescreen
-export async function initializeGame(isNewGame: boolean = true, onProgress?: (text: string) => void): Promise<void> {
+export async function initializeGame(isNewGame: boolean = true, onProgress?: (text: string) => void, slot: number = 0): Promise<void> {
   console.log(`🎮 Initializing game (${isNewGame ? 'New Game' : 'Continue'})...`)
 
   // Keep gameplay inputs locked while systems are being created.
@@ -4504,11 +4918,8 @@ export async function initializeGame(isNewGame: boolean = true, onProgress?: (te
   // The app is already initialized as a singleton, just call init
   await app.init(onProgress)
   
-  if (!isNewGame) {
-    // Load saved game state if continuing
-    console.log('📂 Loading saved game state...')
-    // You can add load game logic here if needed
-  }
+  // START → a fresh journey; CONTINUE → the chosen save slot (docs/SAVE_SYSTEM.md)
+  await app.applyBoot(isNewGame, slot, onProgress)
 }
 
 export function setGameplayInputEnabled(enabled: boolean): void {

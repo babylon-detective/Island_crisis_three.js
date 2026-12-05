@@ -306,6 +306,17 @@ export class BattleSystem {
     this.onEnemyDefeated = fn
   }
 
+  /** 'start' right before staging, 'end' after the party is restored (field leader swap uses it). */
+  private lifecycleListeners: Array<(phase: 'start' | 'end') => void> = []
+  onBattleLifecycle(fn: (phase: 'start' | 'end') => void): void {
+    this.lifecycleListeners.push(fn)
+  }
+  private emitLifecycle(phase: 'start' | 'end'): void {
+    for (const l of this.lifecycleListeners) {
+      try { l(phase) } catch (err) { console.error('⚔️ battle lifecycle listener failed', err) }
+    }
+  }
+
   /** Cast / shot / item choreography + VFX (shared with the field loop). */
   setCastPresenter(presenter: AbilityCastPresenter, vfx: VFXSystem): void {
     this.castPresenter = presenter
@@ -432,6 +443,11 @@ export class BattleSystem {
   public getMaxPlayerHP(): number { return this.maxPlayerHP }
   public getPlayerLevel(): number { return this.playerLevel }
   public getExperience(): number { return this.experience }
+  /** Save restore / new game. */
+  public setProgress(level: number, experience: number): void {
+    this.playerLevel = Math.max(1, Math.floor(level))
+    this.experience = Math.max(0, Math.floor(experience))
+  }
   public getExpForNextLevel(): number { return this.victoryParams.expForNextLevel }
 
   public isEnemyStatsRevealed(): boolean { return this.enemyStatsRevealed }
@@ -886,6 +902,7 @@ export class BattleSystem {
       .filter(a => !!this.npcSystem.getNPC(a.npcId))
       .map(a => a.id)]
     this.aiSystem.setPartyFrozen(true)
+    this.emitLifecycle('start')
 
     this.battleToken++
     this.isActive = true
@@ -1261,7 +1278,8 @@ export class BattleSystem {
    * Keep the AbilitySystem party in sync with the roster: the Player (added by
    * AbilityRuntime) plus each travelling ally, with its own HP / EP / statuses.
    */
-  private syncPartyMembers(): void {
+  /** Register following allies with the AbilitySystem (own HP/EP pools). Also used by the field leader swap. */
+  public syncPartyMembers(): void {
     const a = this.abilitySystem
     const roster = this.partyRoster
     if (!a || !roster) return
@@ -2134,6 +2152,7 @@ export class BattleSystem {
     this.abilitySystem?.onBattleEnd()
     this.enemyStatus.clear()
     this.finishPartyAfterBattle()
+    this.emitLifecycle('end')
 
     this.attackSequencePlaying = false
     this.animSync?.abort()

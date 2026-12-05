@@ -155,6 +155,12 @@ export class AbilitySystem {
   private poisonTimer = 0
   private thoughts = new Map<string, string[]>()
   private lastFieldAbility: string | null = null
+  /** Field leader (party body swap). null = the Player leads. */
+  private fieldLeaderId: string | null = null
+  /** The leading ally's field kit (replaces the learned list while they lead). */
+  private fieldKit: Set<string> | null = null
+  /** Verbs only an ally can perform in the field → that ally's display name. */
+  private exclusiveFieldVerbs = new Map<string, string>()
 
   constructor(defs: AbilityDefinition[] = ABILITY_DEFINITIONS) {
     for (const d of defs) this.defs.set(d.id, d)
@@ -173,6 +179,43 @@ export class AbilitySystem {
 
   getField(): FieldInteractableSystem | null {
     return this.field
+  }
+
+  /** Verbs the Player can't use in the field (an ally's signature kit). */
+  setFieldExclusives(verbToOwnerName: ReadonlyMap<string, string>): void {
+    this.exclusiveFieldVerbs = new Map(verbToOwnerName)
+  }
+
+  /**
+   * Who acts in the field. An ally leader casts from `kit` with their own EP;
+   * null hands control back to the Player (learned list minus exclusives).
+   */
+  setFieldLeader(memberId: string | null, kit: string[] | null): void {
+    this.fieldLeaderId = memberId
+    this.fieldKit = memberId && kit ? new Set(kit) : null
+    this.emit({ type: 'ep-changed', ep: this.getFieldEP(), maxEp: this.getFieldMaxEP() })
+  }
+
+  getFieldLeaderId(): string | null { return this.fieldLeaderId }
+
+  private fieldCaster(): PartyMember | null {
+    return this.fieldLeaderId ? this.getPartyMember(this.fieldLeaderId) : null
+  }
+
+  /** EP of whoever leads in the field. */
+  getFieldEP(): number {
+    const c = this.fieldCaster()
+    return c ? this.getMemberEP(c) : this.getEP()
+  }
+
+  getFieldMaxEP(): number {
+    const c = this.fieldCaster()
+    return c?.getMaxEP ? c.getMaxEP() : this.getMaxEP()
+  }
+
+  /** Can the Player (or the leading ally) act on the world with `id`? Owner name when exclusive to another member. */
+  fieldVerbOwner(id: string): string | null {
+    return this.exclusiveFieldVerbs.get(id) ?? null
   }
 
   addPartyMember(member: PartyMember): void {
@@ -260,6 +303,29 @@ export class AbilitySystem {
     this.saveLearned()
   }
 
+  /** Save-slot snapshot (SaveSystem participant). */
+  exportState(): { learned: string[]; ep: number; charges: Record<Element, number> } {
+    return { learned: [...this.learned], ep: this.ep, charges: { ...this.charges } }
+  }
+
+  importState(state: { learned?: string[]; ep?: number; charges?: Partial<Record<Element, number>> } | null | undefined): void {
+    if (!this.config.learnAllOnStart && Array.isArray(state?.learned)) {
+      this.learned = new Set(state!.learned!.filter(id => this.defs.has(id)))
+      if (!this.learned.size) this.learned = new Set(STARTER_ABILITIES.filter(id => this.defs.has(id)))
+      this.saveLearned()
+    }
+    for (const el of Object.keys(this.charges) as Element[]) this.charges[el] = Math.max(0, state?.charges?.[el] ?? 0)
+    this.setEP(typeof state?.ep === 'number' ? state.ep : this.config.maxEp)
+  }
+
+  /** Fresh journey: starter kit (or everything when learnAllOnStart), full EP, no charges. */
+  resetState(): void {
+    if (this.config.learnAllOnStart) for (const id of this.defs.keys()) this.learned.add(id)
+    else this.resetLearned()
+    for (const el of Object.keys(this.charges) as Element[]) this.charges[el] = 0
+    this.setEP(this.config.maxEp)
+  }
+
   resetLearned(): void {
     this.learned = new Set(STARTER_ABILITIES.filter(id => this.defs.has(id)))
     this.saveLearned()
@@ -286,7 +352,11 @@ export class AbilitySystem {
 
   /** Learned abilities with an expression for this context. */
   getAvailable(context: AbilityContext): AbilityDefinition[] {
-    return this.getAllDefinitions().filter(d => this.learned.has(d.id) && (context === 'battle' ? !!d.battle : !!d.field))
+    if (context === 'field') {
+      if (this.fieldKit) return [...this.fieldKit].map(id => this.defs.get(id)).filter((d): d is AbilityDefinition => !!d?.field)
+      return this.getAllDefinitions().filter(d => this.learned.has(d.id) && !!d.field && !this.exclusiveFieldVerbs.has(d.id))
+    }
+    return this.getAllDefinitions().filter(d => this.learned.has(d.id) && !!d.battle)
   }
 
   /** Learned abilities that exist but cannot be used in this context (shown greyed). */
@@ -331,9 +401,15 @@ export class AbilitySystem {
   checkUsable(id: string, context: AbilityContext, casterId?: string): string | null {
     const def = this.defs.get(id)
     if (!def) return 'Unknown ability.'
+    if (context === 'field' && !casterId && this.fieldLeaderId) casterId = this.fieldLeaderId
     const leader = this.getLeader()
     const caster = (casterId ? this.getPartyMember(casterId) : null) ?? leader
     const isLeader = !caster || caster === leader
+    if (context === 'field') {
+      if (!isLeader && this.fieldKit && casterId === this.fieldLeaderId && !this.fieldKit.has(id)) return `${caster?.name ?? 'They'} can't do that.`
+      const owner = this.exclusiveFieldVerbs.get(id)
+      if (isLeader && owner) return `Only ${owner} can do that.`
+    }
     if (isLeader && !this.learned.has(id)) return 'Not learned.'
     const expr = context === 'battle' ? def.battle : def.field
     if (!expr) return context === 'battle' ? 'No effect in battle.' : 'Battle only.'
@@ -643,10 +719,10 @@ export class AbilitySystem {
 
     const success = (message: string, at?: THREE.Vector3): AbilityResult => {
       if (at) svc.burst?.(at, def.element)
-      return { ok: true, messages: [message], spent: this.spend(def) }
+      return { ok: true, messages: [message], spent: this.spend(def, this.fieldCaster()) }
     }
     const miss = (message: string): AbilityResult =>
-      ({ ok: false, messages: [message], spent: this.config.consumeOnMiss ? this.spend(def) : 0 })
+      ({ ok: false, messages: [message], spent: this.config.consumeOnMiss ? this.spend(def, this.fieldCaster()) : 0 })
 
     // Carry: put down is free and needs no target.
     if (handler === 'carry' && field.getCarried()) {
@@ -667,7 +743,7 @@ export class AbilitySystem {
         if (!targets.length) return miss(`${def.name} ripples outward, but nothing stirs.`)
         const msgs = targets.map(t => field.react(t, def.id)).filter(r => r.ok).map(r => r.message)
         if (!msgs.length) return miss('Nothing stirs.')
-        return { ok: true, messages: msgs, spent: this.spend(def) }
+        return { ok: true, messages: msgs, spent: this.spend(def, this.fieldCaster()) }
       }
       case 'npc':
         return this.runNpcExpression(def, expr.range, expr.duration ?? 20, success, miss)

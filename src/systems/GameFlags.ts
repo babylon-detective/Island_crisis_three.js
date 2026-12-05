@@ -8,7 +8,7 @@
 
 const STORAGE_KEY = 'gameFlags_v1'
 
-interface GameFlagsState {
+export interface GameFlagsState {
   flags: string[]
   questStages: Record<string, number>
   playerLevel: number
@@ -58,6 +58,18 @@ export class GameFlags {
   }
 
   // ── Reset / persistence ───────────────────────────────────────────────
+
+  /** Save-slot snapshot (SaveSystem participant). */
+  exportState(): GameFlagsState {
+    return { flags: [...this.flags], questStages: Object.fromEntries(this.questStages), playerLevel: this.playerLevel }
+  }
+
+  importState(state: Partial<GameFlagsState> | null | undefined): void {
+    this.flags = new Set(Array.isArray(state?.flags) ? state!.flags : [])
+    this.questStages = new Map(Object.entries(state?.questStages ?? {}).filter(([, v]) => typeof v === 'number'))
+    this.playerLevel = Math.max(1, state?.playerLevel ?? 1)
+    this.save()
+  }
 
   reset(): void {
     this.flags.clear()

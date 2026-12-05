@@ -68,7 +68,8 @@ that opened it. In battle, `L` / `B` steps back one menu layer.
 | **K** | **A** | A button / tap item | Universal confirm: talk, continue, pick up, use highlighted entry |
 | **L** | **B** | B button | Fight (start a battle near an enemy) · in battle: back one layer |
 | **J** | **X** | ⚡ | Toggle **Quick Menu**: Items ring + Abilities ring (field and dialogue; not battle) |
-| **I** | **Y** | ≡ | Toggle **Deep Menu** (VITALS · COMBAT · ABILITIES · LOADOUT · ACTIONS cards; not battle) |
+| **I** | **Y** | ≡ | Toggle **Deep Menu** (VITALS · PARTY · COMBAT · ABILITIES · LOADOUT · MACRO · ACTIONS cards; not battle) |
+| **O / U** | **RB / LB** | leader chip ⇄ | Next / previous **party leader** in the field (2+ members): you take that member's body and field kit |
 | **A / D**, ← → | ◀ ▶ | swipe / ◀ ▶ | Move highlight: ring slot, Menu card, battle action or target |
 | **W / S**, ↑ ↓ | ▲ ▼ | swipe / ▲ ▼ | Switch ring tier, Menu row, dialogue choice |
 | **Enter** | **Start** | IC button | Pause (RESUME · CONTROL GUIDE · HUB) — the Control Guide shows every control for the device you're using |
@@ -87,6 +88,21 @@ last macro every round. ATK dashes in (melee / unarmed) or fires from place
 and GLSL VFX. A fallen ally skips turns until revived (Phoenix Down, Revive);
 after a win fallen allies return with 1 HP. If the whole party falls it's
 Game Over, back to the title screen. See [`docs/PARTY_AND_TURNS.md`](docs/PARTY_AND_TURNS.md).
+
+**Field leader:** with allies travelling, `O` / `U` (gamepad `RB` / `LB`, touch:
+the leader chip beside the moon) swaps who leads. Your body takes the leader's
+colours and the Quick Menu ABL ring shows the leader's **field kit** (Ember:
+Grind, Burst, Pound, Lift · Vesper: Growth, Reveal, Douse, Mind Read · Sol:
+Force, Lash, Hover, Whirlwind). Those verbs are exclusive, so each ally's
+**trial** (a sealed cache east, a hidden grove west, a far switch south) needs
+them in the lead. The Deep Menu **PARTY** card shows each member on a turntable
+(drag, `Q` / `E`, right stick) with stats, battle abilities and field kit.
+
+**Saving:** progress is kept only when you **record the journey** with the
+glowing white **Keeper** (5 slots). The Keeper appears at the unlocked anchor
+nearest you and moves as the story opens up. Title `CONTINUE` (under `START`)
+picks a slot; `START` begins a new journey without touching the slots. See
+[`docs/SAVE_SYSTEM.md`](docs/SAVE_SYSTEM.md).
 
 See [`docs/ABILITY_SYSTEM.md`](docs/ABILITY_SYSTEM.md) for the full Combat / Field / Shared hierarchy.
 
@@ -674,6 +690,13 @@ Type `help()` in the browser console to see the full list. Key commands:
 | `partyReset()` | Dismiss all allies and reset their quests |
 | `partyHeal()` | Restore the whole party |
 | `gold(n)` | Add gold coins (default 30) |
+| `lead('vesper')` / `lead()` | Set / show the field party leader |
+| `save(n)` / `load(n)` | Record / restore save slot n (1–5) |
+| `slots()` | List the 5 save slots |
+| `keeper()` | List Keeper anchors (unlocked, visited, current) |
+| `keeperGo('id')` / `keeperGo(null)` | Force the Keeper to an anchor / back to automatic |
+| `keeperHere('id', 'Label')` | Put an anchor at the player's position; prints + copies its JSON |
+| `keeperJSON()` | Print the whole save-points config with your edits |
 
 ---
 

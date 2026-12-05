@@ -35,6 +35,71 @@ following status in localStorage (`island-crisis.party_v1`).
 - While exploring, allies regain EP, and a little HP, with every footstep.
 - Field potions only heal the Player.
 
+## Field leader (body swap)
+
+With at least one ally travelling, you can hand the lead to any standing,
+following member:
+
+| Keyboard | Gamepad | Touch |
+|---|---|---|
+| `O` next · `U` previous | `RB` next · `LB` previous | tap the leader chip `● NAME ⇄` beside the moon icon |
+
+You can also pick **LEAD** on the Deep Menu PARTY card. Swapping works only
+while exploring: not in battle, dialogue or menus, and not while swimming or
+casting.
+
+**What changes:** `party/LeaderSwap.ts` handles it.
+- **Your body** (the PlayerController mesh) is re-tinted to the leader's colour (`NPCSystem.applyBodyLook`).
+- **The leader's own NPC body** takes the Player's look and keeps walking in its trail slot, so it reads as you stepping back into the line.
+- **Talking to that body** offers "Take the lead back".
+- **Field abilities:** the AbilitySystem field caster becomes the leader (`setFieldLeader`). The Quick Menu ABL ring shows **that member's field kit** and their EP, and casts are paid from their EP.
+- **Battles:** everyone shows as themselves, because the round engine is member-based. The swap resumes after the fight.
+- **Losing the lead:** a leader who falls or is told to wait hands the lead back to the Player.
+
+**Field kits** (`ALLY_DEFS[...].fieldAbilities`). Each ally's verbs are
+**exclusive**: the Player's ring hides them, and casting one says "Only Ember
+can do that."
+
+| Member | Field kit | Role in puzzles |
+|---|---|---|
+| You | your learned field abilities, minus the allies' verbs | generalist: carry, move, catch, scoop, frost… |
+| Ember | Grind (boulders), Burst (cracked walls), Pound (pillars), Lift | strength: break and raise |
+| Vesper | Growth (sprout → climbable vine), Reveal (hidden things), Douse (fire), Mind Read | nature and insight |
+| Sol | Force (strike a distant switch), Lash (rope between anchors), Hover (glide), Whirlwind (leaves, distant items) | reach and mobility |
+
+**Party trials** (`src/config/party-trials.json`) are spawned with
+`FieldInteractableSystem.spawnMany`. Each piece snaps to ground, and the state
+of every piece is kept in save slots.
+
+| Trial | Where | Needs |
+|---|---|---|
+| Ember: the sealed cache | east (~26, 16) | **Burst** the cracked wall to uncover an Ether orb; **Grind** the boulder to uncover a 10-gold dig spot |
+| Vesper: the hidden grove | west (~−26, 28) | **Douse** the fire to uncover a 6-gold dig spot; **Reveal** a hidden Phoenix Down; **Growth** on the sprout |
+| Sol: the far switch | south (~−12, −32) | **Force** the distant switch to open the gate to the potions; **Whirlwind** the leaves to uncover 8 gold |
+
+Burst, Grind and Douse now uncover whatever a piece `hides`, the same way leaf
+piles do. When you stand near something only another member can affect, a
+hint suggests the swap, for example "Ember could blow apart (Burst) — O / RB /
+⇄ to switch."
+
+## Deep Menu PARTY card
+
+The card is `party/PartyMenuCard.ts` (second card) and shows one member at a
+time.
+
+**Model:** a live 3D **turntable** (`party/PartyTurntable.ts`) in its own small
+WebGL canvas. It renders only while the card is on screen and is disposed when
+the menu closes. It auto-spins; you can drag it, use `Q` / `E`, or the gamepad
+right stick.
+
+**Rows:**
+- **MEMBER** cycles through the party with confirm. Tapping a member chip jumps straight to them.
+- **LEAD** makes that member the field leader.
+- **TRAVEL** (allies only) toggles following or waiting.
+
+**Details:** HP / EP bars, ATK / DEF / SPD, role, battle abilities and the
+field kit, each with its EP cost and a one-line summary.
+
 ## Turn flow
 
 ```
@@ -106,6 +171,13 @@ Each slot lists an entry per member: `{ kind, ref, target }`.
 | Ally ring | `InventoryDisplay.open(..., { anchor, abilityEntries, epLabel })` |
 | Following | `NPCAISystem.setPartyMember` / `regroupParty` / `setPartyFrozen` |
 | Recruit spawns and quests | `main.ts` `spawnRecruits`, `refreshRecruitDialogue` |
+| Field leader, body swap, swap hint, leader chip | `src/systems/party/LeaderSwap.ts` |
+| Leader-aware field casting | `AbilitySystem.setFieldLeader` / `setFieldExclusives` |
+| PARTY card + turntable | `party/PartyMenuCard.ts`, `party/PartyTurntable.ts` |
+| Party trials | `src/config/party-trials.json`, `main.ts spawnPartyTrials` |
 
 **Console:** `party()`, `recruit('ember' | 'vesper' | 'sol')`, `partyReset()`,
-`partyHeal()` and `gold(n)`.
+`partyHeal()`, `gold(n)` and `lead('ember' | 'vesper' | 'sol' | 'player')`.
+
+**Saving:** the roster, each ally's HP / EP and the current leader are saved
+in the 5 save slots. See `docs/SAVE_SYSTEM.md`.

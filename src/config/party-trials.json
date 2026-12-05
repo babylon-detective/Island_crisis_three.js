@@ -1,0 +1,157 @@
+{
+  "_doc": "Field puzzles that need a specific ally in the lead (docs/PARTY_AND_TURNS.md \u203a Party trials). Offsets are metres from the trial origin; each piece snaps to dry ground. Ids must stay stable \u2014 save slots restore their state by id.",
+  "trials": [
+    {
+      "id": "ember",
+      "label": "Ember's Trial \u2014 the sealed cache",
+      "origin": [
+        26,
+        16
+      ],
+      "pieces": [
+        {
+          "id": "trial-ember-wall",
+          "kind": "cracked-wall",
+          "dx": 0,
+          "dz": 0,
+          "data": {
+            "hides": "trial-ember-orb"
+          }
+        },
+        {
+          "id": "trial-ember-orb",
+          "kind": "item-orb",
+          "dx": 0,
+          "dz": 1.6,
+          "data": {
+            "item": "ether",
+            "qty": 2
+          },
+          "hidden": true
+        },
+        {
+          "id": "trial-ember-boulder",
+          "kind": "boulder",
+          "dx": 4,
+          "dz": 0.5,
+          "data": {
+            "hides": "trial-ember-dig"
+          }
+        },
+        {
+          "id": "trial-ember-dig",
+          "kind": "dig-spot",
+          "dx": 4,
+          "dz": 0.5,
+          "hidden": true,
+          "data": {
+            "item": "gold_coin",
+            "qty": 10
+          }
+        }
+      ]
+    },
+    {
+      "id": "vesper",
+      "label": "Vesper's Trial \u2014 the hidden grove",
+      "origin": [
+        -26,
+        28
+      ],
+      "pieces": [
+        {
+          "id": "trial-vesper-fire",
+          "kind": "fire",
+          "dx": 0,
+          "dz": 0,
+          "data": {
+            "hides": "trial-vesper-dig"
+          }
+        },
+        {
+          "id": "trial-vesper-orb",
+          "kind": "item-orb",
+          "dx": -1.5,
+          "dz": 2.5,
+          "hidden": true,
+          "data": {
+            "item": "phoenix_down",
+            "qty": 1
+          }
+        },
+        {
+          "id": "trial-vesper-sprout",
+          "kind": "sprout",
+          "dx": 3.5,
+          "dz": 1
+        },
+        {
+          "id": "trial-vesper-dig",
+          "kind": "dig-spot",
+          "dx": 0,
+          "dz": 0,
+          "hidden": true,
+          "data": {
+            "item": "gold_coin",
+            "qty": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "sol",
+      "label": "Sol's Trial \u2014 the far switch",
+      "origin": [
+        -12,
+        -32
+      ],
+      "pieces": [
+        {
+          "id": "trial-sol-switch",
+          "kind": "switch",
+          "dx": 0,
+          "dz": -9,
+          "data": {
+            "opens": "trial-sol-gate"
+          }
+        },
+        {
+          "id": "trial-sol-gate",
+          "kind": "gate",
+          "dx": 0,
+          "dz": 0
+        },
+        {
+          "id": "trial-sol-orb",
+          "kind": "item-orb",
+          "dx": 0,
+          "dz": -2,
+          "data": {
+            "item": "potion",
+            "qty": 3
+          }
+        },
+        {
+          "id": "trial-sol-leaves",
+          "kind": "leaf-pile",
+          "dx": 3,
+          "dz": 1,
+          "data": {
+            "hides": "trial-sol-dig"
+          }
+        },
+        {
+          "id": "trial-sol-dig",
+          "kind": "dig-spot",
+          "dx": 3,
+          "dz": 1,
+          "hidden": true,
+          "data": {
+            "item": "gold_coin",
+            "qty": 8
+          }
+        }
+      ]
+    }
+  ]
+}

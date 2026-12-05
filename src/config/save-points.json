@@ -1,0 +1,10 @@
+{
+  "keeper": { "relocateDistance": 35, "visitRadius": 8 },
+  "anchors": [
+    { "id": "first-light", "label": "First Light Clearing", "x": 6, "z": 6, "unlock": null },
+    { "id": "east-ridge", "label": "East Ridge", "x": 28, "z": 4, "unlock": { "recruited": "ember" } },
+    { "id": "west-grove", "label": "West Grove", "x": -28, "z": 18, "unlock": { "recruited": "vesper" } },
+    { "id": "south-ruins", "label": "South Ruins", "x": -2, "z": -34, "unlock": { "quest": ["sol_task", 1] } },
+    { "id": "summit", "label": "Heart of the Island", "x": 0, "z": -6, "unlock": { "partySize": 4 } }
+  ]
+}

@@ -1863,6 +1863,11 @@ export class PlayerController {
     return this.mesh.rotation.y
   }
 
+  /** Snap the facing (save restore / teleports). */
+  public setFacingYaw(yaw: number): void {
+    if (this.mesh) this.mesh.rotation.y = yaw
+  }
+
   public getCollisionVolume(): CollisionVolume {
     return this.collisionVolume
   }

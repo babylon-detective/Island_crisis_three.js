@@ -30,9 +30,18 @@ not tied to one feature. It means the same thing everywhere:
 | **Back one layer** (battle only) | `L` | `B` | `↩ Back` slot |
 | **System Menu** toggle (cards) | `I` | `Y` | ≡ |
 | Pause | `Enter` | `Start` | `IC` start button |
+| **Cycle field party leader** (next / previous; 2+ members, field only) | `O` / `U` | `RB` / `LB` | leader chip `● NAME ⇄` beside the moon icon |
 
 The keyboard cluster **J I K L always mirrors the gamepad face buttons X Y A B**.
-`M`, `Q`, `R` and gamepad `Select` / `RB` are no longer bound.
+`O` / `U` sit on either side of that cluster and mirror the bumpers `RB` / `LB`.
+`M`, `R` and gamepad `Select` are not bound. `Q` / `E` only turn the PARTY
+card's 3D model while the Deep Menu is open.
+
+**Save slot picker** (Keeper "Record / Remember the journey", title CONTINUE):
+it owns input while open. `W/S` / ▲▼ / tap move, `K` / `A` / tap confirm,
+`L` / `Esc` / `B` back, and the last row `↩ Back` opts out. It listens in the
+window capture phase and swallows every key; `main.ts` keeps gamepad and touch
+gameplay input neutral and freezes the world while `isSlotPickerOpen()`.
 
 Three rules apply to every menu:
 
@@ -165,9 +174,10 @@ The core rule is still:
 
 | Context | Keys |
 |---|---|
-| Navigation | `WASD` move · `Shift` run · `K` talk / confirm · `L` fight · `J` Quick Menu · `I` Deep Menu · `Enter` pause |
+| Navigation | `WASD` move · `Shift` run · `K` talk / confirm · `L` fight · `J` Quick Menu · `I` Deep Menu · `O` / `U` next / previous leader · `Enter` pause |
 | Quick menu | `A/D` slot · `W/S` ring · `K` use · `J` close |
-| System Menu | `A/D` card · `W/S` row · `K` select · `I` close |
+| System Menu | `A/D` card · `W/S` row · `K` select · `I` close · `Q/E` turn the PARTY model |
+| Save slots | `W/S` slot · `K` record / load / confirm · `L` or `Esc` back |
 | Dialogue | `W/S` choice · `A/D` cluster NPC · `K` confirm / continue · `1-9` pick choice · `J` items ring |
 | Battle | `A/D` (or `W/S`) action → `K` (ITM/ABL open a ring) → `A/D` target → `K` · `L` back one layer |
 | Item pickup | `K` continue |
@@ -196,16 +206,18 @@ Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
 
 | Context | Buttons |
 |---|---|
-| Navigation | Left stick move · right stick look · `A` talk / confirm · `B` fight · `X` quick menu · `Y` system Menu · `Start` pause (no jump / crouch / camera buttons — jumping, climbing, pushing and swimming are automatic) |
+| Navigation | Left stick move · right stick look · `A` talk / confirm · `B` fight · `X` quick menu · `Y` system Menu · `RB` / `LB` next / previous leader · `Start` pause (no jump / crouch / camera buttons — jumping, climbing, pushing and swimming are automatic) |
 | Quick menu | ◀ ▶ slot · ▲ ▼ ring · `A` use · `X` close |
-| System Menu | ◀ ▶ card · ▲ ▼ row · `A` select · `Y` close |
+| System Menu | ◀ ▶ card · ▲ ▼ row · `A` select · `Y` close · right stick turns the PARTY model |
+| Save slots | ▲ ▼ slot · `A` record / load / confirm · `B` back |
 | Dialogue | ▲ ▼ choice · ◀ ▶ cluster NPC · `A` confirm |
 | Battle | ◀ ▶ action → `A` (ITM/ABL open a ring) → ◀ ▶ target → `A` · `B` back one layer |
 
 `GamepadPlayerInput` provides:
 
 - Edge-triggered fields: `confirmPressed`, `fightPressed`, `quickMenuPressed`,
-  `systemMenuPressed`, `navigateX`, `navigateY`
+  `systemMenuPressed`, `leaderNextPressed` (RB), `leaderPrevPressed` (LB),
+  `navigateX`, `navigateY`
 - Held fields: `jump` (A), `action` (B)
 
 ### Mobile touch
@@ -217,6 +229,10 @@ Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
 - System Menu: swipe to change cards. Tap a row to select it, and tap it again
   to activate it.
 - Battle: tap an action chip, then tap an enemy chip or `↩ Back`.
+- Party leader: tap the `● NAME ⇄` chip beside the moon icon (shown with 2+
+  travelling members, field only).
+- PARTY card: tap a member chip to view them, drag the 3D model to turn it.
+- Save slots: tap a slot, then `YES` / `NO`; `↩ Back` closes the list.
 - All layouts are designed for a phone width first. Panels are
   `min(420px, 100vw - 24px)` wide and touch targets are at least 44 px.
 

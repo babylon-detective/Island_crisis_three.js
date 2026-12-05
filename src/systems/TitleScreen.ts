@@ -1,3 +1,5 @@
+import { anySaves } from './save/SaveSlots'
+import { openSlotPicker, isSlotPickerOpen } from './save/SlotPicker'
 import * as THREE from 'three'
 import { SHADERS } from '../shaderImports'
 import { RetroPostProcessingSystem } from './RetroPostProcessingSystem'
@@ -8,7 +10,8 @@ const HUB_URL = 'https://www.dreamdealer.dev'
 
 export interface TitleScreenConfig {
   onStart: () => Promise<void>
-  onContinue: () => Promise<void>
+  /** Continue from save slot 1..5 (chosen in the slot picker). */
+  onContinue: (slot: number) => Promise<void>
   onRevealGameplay?: () => void
   soundSystem?: SoundSystem
 }
@@ -227,6 +230,13 @@ export class TitleScreen {
     const gp = gamepads[0]
     
     if (!gp) return
+
+    // The slot picker owns the pad while open; keep edges in sync so the
+    // button that closed it doesn't also fire here.
+    if (isSlotPickerOpen()) {
+      this.gamepadState = { up: true, down: true, a: true, b: true, start: true }
+      return
+    }
     
     const now = Date.now()
     const navCooldown = 200 // ms between navigation
@@ -271,10 +281,8 @@ export class TitleScreen {
   }
 
   private checkSaveData(): boolean {
-    // Check if there's saved game data in localStorage
-    const persistentStates = localStorage.getItem('garden-persistent-states')
-    const cameraState = localStorage.getItem('garden-camera-state')
-    return !!(persistentStates || cameraState)
+    // Any recorded journey in the 5 save slots (docs/SAVE_SYSTEM.md)
+    return anySaves()
   }
 
   private playHoverSound(): void {
@@ -308,24 +316,34 @@ export class TitleScreen {
     })
   }
 
-  private async handleContinue(): Promise<void> {
-    if (!this.isActive) return
+  private handleContinue(): void {
+    if (!this.isActive || isSlotPickerOpen()) return
     
-    const hasSaveData = this.checkSaveData()
-    if (!hasSaveData) {
+    if (!this.checkSaveData()) {
       console.log('⚠️ No save data found')
       return
     }
+    // Pick one of the 5 recorded journeys, then load it.
+    openSlotPicker({
+      mode: 'load',
+      title: 'CONTINUE',
+      onPick: slot => { void this.continueFromSlot(slot) },
+      onCancel: () => this.updateMenuSelection(),
+    })
+  }
+
+  private async continueFromSlot(slot: number): Promise<void> {
+    if (!this.isActive) return
     this.isActive = false // prevent double-clicks while loading
     this.showLoadingBar()
     
     // Fade out ocean as the game loads.
     this.config.soundSystem?.stopOceanLoop(2)
     
-    console.log('🎮 Continuing game...')
+    console.log(`🎮 Continuing game from slot ${slot}...`)
     
     // Load the game while the title screen is still visible
-    await this.config.onContinue()
+    await this.config.onContinue(slot)
     
     // Content is ready — fade out and reveal the running game
     this.fadeOut(() => {

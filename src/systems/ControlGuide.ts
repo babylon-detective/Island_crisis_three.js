@@ -47,6 +47,7 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['Right click'], action: 'Fight (shortcut)' },
         { keys: ['J'], action: 'Open / close the ⚡ Quick Menu' },
         { keys: ['I'], action: 'Open / close the Deep Menu' },
+        { keys: ['O', '/', 'U'], action: 'Next / previous party leader — you take their body and field kit (2+ in the party)' },
         { keys: ['Enter'], action: 'Pause' },
       ],
     },
@@ -86,6 +87,8 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['K', 'on entry'], action: 'Show ★ / hide ☆ it in that menu (max 8) · equip a weapon' },
         { keys: ['⇅ ORDER', '+', 'K'], action: 'Reorder: K grabs, W / S moves, K drops' },
         { keys: ['MACRO', '+', 'K'], action: 'Edit a macro: K cycles each member’s action, ability / item and target' },
+        { keys: ['PARTY', '+', 'K'], action: 'MEMBER cycles who you view · LEAD makes them leader · TRAVEL: follow / wait' },
+        { keys: ['Q', '/', 'E'], action: 'PARTY card: turn the 3D model (or drag it)' },
       ],
     },
     {
@@ -95,6 +98,16 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['W', '/', 'S'], action: 'Highlight a reply' },
         { keys: ['A', '/', 'D'], action: 'Talk to another person in the group' },
         { keys: ['J'], action: 'Quick Menu (use items or abilities mid-conversation)' },
+      ],
+    },
+    {
+      title: 'Saving (the white Keeper)',
+      rows: [
+        { keys: ['K', 'Keeper'], action: 'Talk to the glowing white Keeper: Record · Remember · Rest' },
+        { keys: ['W', '/', 'S'], action: 'Highlight a slot (1–5)' },
+        { keys: ['K'], action: 'Record / load it · confirm Overwrite? / Return?' },
+        { keys: ['L', '/', 'Esc'], action: 'Back · ↩ Back closes the list' },
+        { keys: ['CONTINUE'], action: 'Title screen: pick a slot to resume (START is a new journey)' },
       ],
     },
     {
@@ -141,6 +154,7 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['B'], action: 'Fight (when an enemy is close)' },
         { keys: ['X'], action: 'Open / close the ⚡ Quick Menu' },
         { keys: ['Y'], action: 'Open / close the Deep Menu' },
+        { keys: ['RB', '/', 'LB'], action: 'Next / previous party leader — you take their body and field kit (2+ in the party)' },
         { keys: ['Start'], action: 'Pause' },
       ],
     },
@@ -180,6 +194,8 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['A', 'on entry'], action: 'Show ★ / hide ☆ it in that menu (max 8) · equip a weapon' },
         { keys: ['⇅ ORDER', '+', 'A'], action: 'Reorder: A grabs, ▲ ▼ moves, A drops' },
         { keys: ['MACRO', '+', 'A'], action: 'Edit a macro: A cycles each member’s action, ability / item and target' },
+        { keys: ['PARTY', '+', 'A'], action: 'MEMBER cycles who you view · LEAD makes them leader · TRAVEL: follow / wait' },
+        { keys: ['Right stick'], action: 'PARTY card: turn the 3D model' },
       ],
     },
     {
@@ -189,6 +205,16 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['▲', '/', '▼'], action: 'Highlight a reply' },
         { keys: ['◀', '/', '▶'], action: 'Talk to another person in the group' },
         { keys: ['X'], action: 'Quick Menu (use items or abilities mid-conversation)' },
+      ],
+    },
+    {
+      title: 'Saving (the white Keeper)',
+      rows: [
+        { keys: ['A', 'Keeper'], action: 'Talk to the glowing white Keeper: Record · Remember · Rest' },
+        { keys: ['▲', '/', '▼'], action: 'Highlight a slot (1–5)' },
+        { keys: ['A'], action: 'Record / load it · confirm Overwrite? / Return?' },
+        { keys: ['B'], action: 'Back · ↩ Back closes the list' },
+        { keys: ['CONTINUE'], action: 'Title screen: pick a slot to resume (START is a new journey)' },
       ],
     },
     {
@@ -228,6 +254,7 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['⚡'], action: 'Open / close the Quick Menu (top right)' },
         { keys: ['≡'], action: 'Open / close the Deep Menu (top right)' },
         { keys: ['IC'], action: 'Pause (top left)' },
+        { keys: ['● NAME ⇄'], action: 'Tap the leader chip (top centre) to switch party leader — body and field kit' },
       ],
     },
     {
@@ -265,6 +292,8 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['Tap entry'], action: 'Show ★ / hide ☆ it in that menu (max 8) · equip a weapon' },
         { keys: ['▲', '/', '▼'], action: 'Move an entry up / down in the order' },
         { keys: ['MACRO', 'Tap a row'], action: 'Cycle each member’s action, ability / item and target' },
+        { keys: ['PARTY', 'Tap'], action: 'Tap a member chip to view them · LEAD · TRAVEL follow / wait' },
+        { keys: ['Drag model'], action: 'PARTY card: turn the 3D model' },
       ],
     },
     {
@@ -274,6 +303,15 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['▶'], action: 'Tap to continue' },
         { keys: ['◀ name ▶'], action: 'Tap the arrows to talk to another person in the group' },
         { keys: ['⚡'], action: 'Quick Menu (use items or abilities mid-conversation)' },
+      ],
+    },
+    {
+      title: 'Saving (the white Keeper)',
+      rows: [
+        { keys: ['TALK', 'Keeper'], action: 'Talk to the glowing white Keeper: Record · Remember · Rest' },
+        { keys: ['Tap slot'], action: 'Record / load it · tap YES / NO to confirm' },
+        { keys: ['↩ Back'], action: 'Close the list' },
+        { keys: ['CONTINUE'], action: 'Title screen: pick a slot to resume (START is a new journey)' },
       ],
     },
     {

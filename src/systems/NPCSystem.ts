@@ -13,13 +13,14 @@ const NPC_STEP_PROBE = 0.7
 // NPC TYPES
 // ============================================================================
 
-export type NPCClass = 'red' | 'green' | 'blue' | 'orange' | 'purple' | 'yellow'
+export type NPCClass = 'red' | 'green' | 'blue' | 'orange' | 'purple' | 'yellow' | 'white'
 
 /**
- * Recruitable party members (Ember / Vesper / Sol). These never join battle
- * or dialogue clusters, never flee, and can't be engaged in battle.
+ * Recruitable party members (Ember / Vesper / Sol) and the white save-point
+ * Keeper. These never join battle or dialogue clusters, never flee, and can't
+ * be engaged in battle.
  */
-export const FRIENDLY_CLASSES: readonly NPCClass[] = ['orange', 'purple', 'yellow']
+export const FRIENDLY_CLASSES: readonly NPCClass[] = ['orange', 'purple', 'yellow', 'white']
 export function isFriendlyClass(c: NPCClass): boolean { return FRIENDLY_CLASSES.includes(c) }
 
 /** Tint colours per class — blended with the mesh's base colour. */
@@ -30,10 +31,31 @@ const CLASS_TINTS: Record<NPCClass, THREE.Color> = {
   orange: new THREE.Color(1.0, 0.55, 0.12),
   purple: new THREE.Color(0.62, 0.3, 0.95),
   yellow: new THREE.Color(0.98, 0.85, 0.18),
+  white:  new THREE.Color(1.0, 1.0, 1.0),
 }
 
 /** Friendly classes keep more of their tint so they read clearly against the crowd. */
-const TINT_MIX: Partial<Record<NPCClass, number>> = { orange: 0.78, purple: 0.78, yellow: 0.75 }
+const TINT_MIX: Partial<Record<NPCClass, number>> = { orange: 0.78, purple: 0.78, yellow: 0.75, white: 0.92 }
+
+/** A mesh's untinted base colour blended toward a class tint (null = the Player's own look). */
+export function tintedColor(base: THREE.Color, npcClass: NPCClass | null): THREE.Color {
+  return npcClass ? base.clone().lerp(CLASS_TINTS[npcClass], TINT_MIX[npcClass] ?? 0.6) : base.clone()
+}
+
+/**
+ * Re-tint a character body (player or NPC) to show another party member —
+ * the field leader swap. The untinted base colour is remembered per mesh the
+ * first time (`userData.bodyBase`); for the player that is its own colour.
+ */
+export function applyBodyLook(root: THREE.Object3D, npcClass: NPCClass | null): void {
+  root.traverse(child => {
+    const mat = (child as THREE.Mesh).material as THREE.ShaderMaterial | undefined
+    const u = mat && (mat as THREE.ShaderMaterial).uniforms
+    if (!u?.uModelColor) return
+    if (!child.userData.bodyBase) child.userData.bodyBase = (u.uModelColor.value as THREE.Color).clone()
+    u.uModelColor.value = tintedColor(child.userData.bodyBase as THREE.Color, npcClass)
+  })
+}
 
 export interface NPCConfig {
   id: string
@@ -146,8 +168,9 @@ export class NPCSystem {
       if (orig instanceof THREE.MeshStandardMaterial) {
         base = orig.color.clone().lerp(new THREE.Color(1, 1, 1), 0.45)
       }
-      // Blend base colour toward class tint
+      // Blend base colour toward class tint (base kept for the leader body swap)
       const modelColor = base.clone().lerp(tint, TINT_MIX[npcClass] ?? 0.6)
+      child.userData.bodyBase = base.clone()
 
       child.material = new THREE.ShaderMaterial({
         uniforms: {
@@ -159,10 +182,10 @@ export class NPCSystem {
           uLight2Color:     { value: new THREE.Color(0.6, 0.7, 1.0) },
           uLight2Intensity: { value: 0.0 },
           uAmbient:         { value: 0.55 },
-          uBrightBoost:     { value: 0.18 },
+          uBrightBoost:     { value: npcClass === 'white' ? 0.55 : 0.18 },
           uBands:           { value: 3.0 },
           uRimColor:        { value: new THREE.Color(1.0, 1.0, 1.0) },
-          uRimStrength:     { value: 0.45 },
+          uRimStrength:     { value: npcClass === 'white' ? 1.2 : 0.45 },
           uRimPower:        { value: 2.5 },
           uSpecStrength:    { value: 0.15 },
           uSpecPower:       { value: 32.0 },
@@ -300,6 +323,28 @@ export class NPCSystem {
   // --------------------------------------------------------------------------
 
   getNPC(id: string): NPCInstance | undefined { return this.npcs.get(id) }
+
+  /**
+   * A standalone, scaled (1.8 m) clone for UI previews (PARTY card turntable).
+   * `look` = an NPC class tint, or null for the Player's own colours.
+   */
+  createPreviewModel(look: NPCClass | null): THREE.Group | null {
+    if (!this.sourceModel) return null
+    const model = this.cloneModel(look ?? 'white')
+    if (!look) {
+      applyBodyLook(model, null)
+      model.traverse(c => {
+        const u = ((c as THREE.Mesh).material as THREE.ShaderMaterial | undefined)?.uniforms
+        if (u?.uBrightBoost) u.uBrightBoost.value = 0.18
+        if (u?.uRimStrength) u.uRimStrength.value = 0.45
+      })
+    }
+    model.traverse(c => { c.castShadow = false; c.receiveShadow = false; c.frustumCulled = false })
+    const bbox = new THREE.Box3().setFromObject(model)
+    const h = bbox.max.y - bbox.min.y
+    if (h > 0) model.scale.setScalar(1.8 / h)
+    return model
+  }
 
   /** Recruitable / party NPC — excluded from battles, clusters and fleeing. */
   isFriendly(id: string): boolean {

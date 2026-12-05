@@ -13,8 +13,9 @@ import { SoundSystem } from './systems/SoundSystem'
 // Shared audio manager — created here so it outlives the TitleScreen instance.
 const soundSystem = new SoundSystem()
 
-// Flag to track if this is a new game or continue
+// Flag to track if this is a new game or continue (and which save slot)
 let isNewGame = true
+let continueSlot = 0
 
 // Initialize title screen
 const titleScreen = new TitleScreen({
@@ -23,8 +24,9 @@ const titleScreen = new TitleScreen({
     isNewGame = true
     await startGame()
   },
-  onContinue: async () => {
+  onContinue: async (slot: number) => {
     isNewGame = false
+    continueSlot = slot
     await startGame()
   },
   onRevealGameplay: () => {
@@ -53,7 +55,7 @@ async function startGame(): Promise<void> {
     titleScreen.updateLoadingText('Building world...')
     await initializeGame(isNewGame, (text: string) => {
       titleScreen.updateLoadingText(text)
-    })
+    }, continueSlot)
     
     // Done — title screen will now fade out (handled by TitleScreen.handleStart)
     titleScreen.updateLoadingText('Ready!')

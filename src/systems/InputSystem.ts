@@ -60,6 +60,9 @@ export interface GamepadPlayerInput {
   quickMenuPressed: boolean
   /** Y — toggle the system Menu (keyboard I). */
   systemMenuPressed: boolean
+  /** RB / LB — cycle the field party leader (keyboard O / U). */
+  leaderNextPressed?: boolean
+  leaderPrevPressed?: boolean
   navigateY: number
   navigateX: number
 }
@@ -347,6 +350,8 @@ class GamepadInputHandler extends BaseInputHandler {
     const fightPressed = this.wasButtonPressed('b', gamepad)
     const quickMenuPressed = this.wasButtonPressed('x', gamepad)
     const systemMenuPressed = this.wasButtonPressed('y', gamepad)
+    const leaderNextPressed = this.wasButtonPressed('rb', gamepad)
+    const leaderPrevPressed = this.wasButtonPressed('lb', gamepad)
     const menu = this.wasButtonPressed('start', gamepad) // Start button for menu/pause
     const navigateY = this.getDiscreteNavigateY(gamepad)
     const navigateX = this.getDiscreteNavigateX(gamepad)
@@ -385,6 +390,8 @@ class GamepadInputHandler extends BaseInputHandler {
         fightPressed,
         quickMenuPressed,
         systemMenuPressed,
+        leaderNextPressed,
+        leaderPrevPressed,
         navigateY,
         navigateX
       })

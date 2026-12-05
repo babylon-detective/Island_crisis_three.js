@@ -363,7 +363,7 @@ export class NPCAISystem {
     // try socialize
     if (Math.random() < this.cfg.socializeChance) {
       const nearby = this.npcSystem.getNPCsInRadius(npc.position, this.cfg.socialRange)
-        .filter(n => n.id !== npc.id && this.states.get(n.id)?.behaviour !== 'socialize' && this.states.get(n.id)?.partySlot === undefined)
+        .filter(n => n.id !== npc.id && !isFriendlyClass(n.npcClass) && this.states.get(n.id)?.behaviour !== 'socialize' && this.states.get(n.id)?.partySlot === undefined)
       if (nearby.length) {
         this.startSocialize(npc, ai, nearby[Math.floor(Math.random() * nearby.length)])
         return
@@ -517,6 +517,16 @@ export class NPCAISystem {
     npc.animParams.speed = 0
     npc.animParams.isRunning = false
     npc.state = 'idle'
+  }
+
+  /** Teleport an NPC to a new home (save restore: waiting / unrecruited allies). */
+  setHome(npcId: string, pos: THREE.Vector3): void {
+    const ai = this.states.get(npcId); const npc = this.npcSystem.getNPC(npcId)
+    if (!npc) return
+    npc.position.copy(pos)
+    npc.model.position.copy(pos)
+    npc.velocity.set(0, 0, 0)
+    if (ai) { ai.spawnPos.copy(pos); ai.waypoint = null; if (ai.partySlot === undefined) ai.behaviour = 'idle' }
   }
 
   resetToSpawn(npcId: string): void {

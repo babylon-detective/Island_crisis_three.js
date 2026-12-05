@@ -169,7 +169,7 @@ export const INTERACTABLE_KINDS: Record<string, KindDef> = {
       out: { build: () => mesh(new THREE.CylinderGeometry(0.6, 0.7, 0.15, 8), mat(0x2b2b2b), 0.07) },
     },
     reactions: {
-      douse: { from: ['burning'], run: to('out', 'The flames hiss and die.'), hint: 'extinguish' },
+      douse: { from: ['burning'], run: (inst, sys) => sys.clearAndUncover(inst, 'out', 'The flames hiss and die.'), hint: 'extinguish' },
       blaze: {
         from: ['burning'],
         run: (inst, sys) => {
@@ -244,7 +244,7 @@ export const INTERACTABLE_KINDS: Record<string, KindDef> = {
       },
     },
     reactions: {
-      burst: { from: ['intact'], run: to('rubble', 'The cracked wall blows apart!'), hint: 'blow apart' },
+      burst: { from: ['intact'], run: (inst, sys) => sys.clearAndUncover(inst, 'rubble', 'The cracked wall blows apart!'), hint: 'blow apart' },
     },
   },
 
@@ -259,7 +259,7 @@ export const INTERACTABLE_KINDS: Record<string, KindDef> = {
       dust: { build: () => mesh(new THREE.CylinderGeometry(1.3, 1.5, 0.12, 10), mat(0x9b9389), 0.06) },
     },
     reactions: {
-      grind: { from: ['whole'], run: to('dust', 'The boulder is ground to dust.'), hint: 'pulverize' },
+      grind: { from: ['whole'], run: (inst, sys) => sys.clearAndUncover(inst, 'dust', 'The boulder is ground to dust.'), hint: 'pulverize' },
     },
   },
 
@@ -1085,6 +1085,28 @@ export class FieldInteractableSystem {
     const g = this.collision.getGroundHeight(a.x, a.z)
     specs.push({ id: P + 'mover', kind: 'mover', ...a, y: g + 0.6, data: { a: [a.x, g + 0.6, a.z], b: [b.x, g + 0.6, b.z], period: 5 } })
     return this.spawnMany(specs)
+  }
+
+  /**
+   * Restore a snapshot made by exportSpecs() onto interactables that already
+   * exist (save slots). Unknown ids are skipped; state, visibility, data and
+   * ground position are applied.
+   */
+  importStates(specs: InteractableSpec[]): void {
+    for (const spec of specs) {
+      const inst = spec.id ? this.items.get(spec.id) : undefined
+      if (!inst || inst.kind !== spec.kind) continue
+      if (this.carried === inst) this.carried = null
+      inst.hidden = !!spec.hidden
+      inst.data = { ...inst.data, ...(spec.data ?? {}) }
+      inst.anim = null
+      inst.root.position.set(spec.x, inst.root.position.y, spec.z)
+      const state = spec.state && INTERACTABLE_KINDS[inst.kind].states[spec.state] ? spec.state : inst.state
+      inst.state = state
+      inst.revertTimer = 0
+      inst.revertTo = null
+      this.applyState(inst, false)
+    }
   }
 
   /** Serializable snapshot of current state (save systems / editor export). */

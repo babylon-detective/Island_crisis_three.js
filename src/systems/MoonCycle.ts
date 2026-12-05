@@ -21,7 +21,7 @@ const ECLIPSE_CHANCE = 0.15
 const MAX_ROTATIONS_WITHOUT_ECLIPSE = 7
 const STORAGE_KEY = 'island-crisis.moon_v1'
 
-interface MoonState {
+export interface MoonState {
   steps: number
   phaseIndex: number
   rotation: number
@@ -39,6 +39,17 @@ export class MoonCycle {
     this.state = this.load()
     // Step saves are throttled — flush the last few on leave.
     window.addEventListener('pagehide', () => this.save())
+  }
+
+  /** Save-slot snapshot (SaveSystem participant). */
+  exportState(): MoonState { return { ...this.state } }
+
+  importState(data: Partial<MoonState> | null | undefined): void {
+    const before = this.getPhase()
+    this.state = { ...DEFAULT_STATE, ...(data ?? {}) }
+    this.state.phaseIndex = Math.max(0, Math.min(CYCLE.length - 1, Math.floor(this.state.phaseIndex)))
+    this.save()
+    if (this.getPhase() !== before) this.emit()
   }
 
   getPhase(): MoonPhase {

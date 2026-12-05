@@ -196,7 +196,11 @@ export class AbilityRuntime {
         blockedReason: a.checkUsable(def.id, context),
       })),
       castField: id => this.castFieldPresented(id),
-      getEPLabel: () => `EP ${a.getEP()}/${a.getMaxEP()}`,
+      getEPLabel: () => {
+        const lead = a.getFieldLeaderId()
+        const who = lead ? `${a.getPartyMember(lead)?.name ?? lead} · ` : ''
+        return `${who}EP ${a.getFieldEP()}/${a.getFieldMaxEP()}`
+      },
     }
   }
 
