@@ -13,14 +13,27 @@ const NPC_STEP_PROBE = 0.7
 // NPC TYPES
 // ============================================================================
 
-export type NPCClass = 'red' | 'green' | 'blue'
+export type NPCClass = 'red' | 'green' | 'blue' | 'orange' | 'purple' | 'yellow'
+
+/**
+ * Recruitable party members (Ember / Vesper / Sol). These never join battle
+ * or dialogue clusters, never flee, and can't be engaged in battle.
+ */
+export const FRIENDLY_CLASSES: readonly NPCClass[] = ['orange', 'purple', 'yellow']
+export function isFriendlyClass(c: NPCClass): boolean { return FRIENDLY_CLASSES.includes(c) }
 
 /** Tint colours per class — blended with the mesh's base colour. */
 const CLASS_TINTS: Record<NPCClass, THREE.Color> = {
-  red:   new THREE.Color(0.95, 0.25, 0.2),
-  green: new THREE.Color(0.2, 0.9, 0.3),
-  blue:  new THREE.Color(0.2, 0.35, 0.95),
+  red:    new THREE.Color(0.95, 0.25, 0.2),
+  green:  new THREE.Color(0.2, 0.9, 0.3),
+  blue:   new THREE.Color(0.2, 0.35, 0.95),
+  orange: new THREE.Color(1.0, 0.55, 0.12),
+  purple: new THREE.Color(0.62, 0.3, 0.95),
+  yellow: new THREE.Color(0.98, 0.85, 0.18),
 }
+
+/** Friendly classes keep more of their tint so they read clearly against the crowd. */
+const TINT_MIX: Partial<Record<NPCClass, number>> = { orange: 0.78, purple: 0.78, yellow: 0.75 }
 
 export interface NPCConfig {
   id: string
@@ -134,7 +147,7 @@ export class NPCSystem {
         base = orig.color.clone().lerp(new THREE.Color(1, 1, 1), 0.45)
       }
       // Blend base colour toward class tint
-      const modelColor = base.clone().lerp(tint, 0.6)
+      const modelColor = base.clone().lerp(tint, TINT_MIX[npcClass] ?? 0.6)
 
       child.material = new THREE.ShaderMaterial({
         uniforms: {
@@ -171,7 +184,7 @@ export class NPCSystem {
   // SPAWN / DESPAWN
   // --------------------------------------------------------------------------
 
-  async spawn(config: NPCConfig): Promise<NPCInstance> {
+  async spawn(config: NPCConfig, preloadClips: string[] = []): Promise<NPCInstance> {
     const model = this.cloneModel(config.npcClass)
 
     // Scale to ~1.8 m (same capsule height as player)
@@ -207,7 +220,7 @@ export class NPCSystem {
         { id: config.id, model, animationSetId: 'quaternius-universal', defaultCrossfadeDuration: 0.3 },
         false, // don't preload all 45 clips
       )
-      await this.charAnimSystem.loadSpecificClips(config.id, ['idle', 'walk', 'talking', 'death'])
+      await this.charAnimSystem.loadSpecificClips(config.id, ['idle', 'walk', 'talking', 'death', ...preloadClips])
       this.charAnimSystem.play(config.id, 'idle')
 
       const fsm = new AnimationStateMachine(this.charAnimSystem)
@@ -287,6 +300,12 @@ export class NPCSystem {
   // --------------------------------------------------------------------------
 
   getNPC(id: string): NPCInstance | undefined { return this.npcs.get(id) }
+
+  /** Recruitable / party NPC — excluded from battles, clusters and fleeing. */
+  isFriendly(id: string): boolean {
+    const npc = this.npcs.get(id)
+    return !!npc && isFriendlyClass(npc.npcClass)
+  }
 
   setHostile(id: string, hostile: boolean = true): void {
     if (hostile) {

@@ -1,5 +1,5 @@
 import * as THREE from 'three'
-import { NPCSystem, NPCInstance, NPCClass } from './NPCSystem'
+import { NPCSystem, NPCInstance, NPCClass, isFriendlyClass } from './NPCSystem'
 import { CollisionSystem } from './CollisionSystem'
 import { CharacterAnimationSystem } from './CharacterAnimationSystem'
 import { logger, LogModule } from './Logger'
@@ -11,7 +11,7 @@ const NPC_STEP_PROBE = 0.7
 // NPC AI — lightweight behaviour layer
 // ============================================================================
 
-export type AIBehaviour = 'idle' | 'wander' | 'goto' | 'socialize' | 'follow' | 'flee' | 'group-wander'
+export type AIBehaviour = 'idle' | 'wander' | 'goto' | 'socialize' | 'follow' | 'flee' | 'group-wander' | 'party-follow'
 
 export interface AIConfig {
   thinkInterval: number
@@ -52,7 +52,20 @@ interface AIState {
   groupLeaderId?: string
   /** World-space offset from the leader that this follower maintains */
   formationOffset?: THREE.Vector3
+  /** Party follower slot (0..2) — trails the player along their path. */
+  partySlot?: number
 }
+
+/** Distance behind the player along their path, and sideways spread, per party slot. */
+const PARTY_TRAIL = [
+  { back: 1.7, side: 0.0 },
+  { back: 2.9, side: 0.75 },
+  { back: 3.9, side: -0.75 },
+]
+const TRAIL_SPACING = 0.35
+const TRAIL_MAX_POINTS = 40
+const PARTY_MAX_SPEED = 8
+const PARTY_TELEPORT_DIST = 22
 
 // ============================================================================
 
@@ -80,23 +93,172 @@ export class NPCAISystem {
   // ---- lifecycle -----------------------------------------------------------
 
   initAll(): void {
-    for (const npc of this.npcSystem.getAllNPCs()) {
-      this.states.set(npc.id, {
-        behaviour: 'idle',
-        thinkTimer: Math.random() * this.cfg.thinkInterval,
-        spawnPos: npc.position.clone(),
-        waypoint: null,
-        socialPartner: null,
-        socialTimer: 0,
-        socialAnimStarted: false,
-        playerNearby: false,
-      })
-    }
+    for (const npc of this.npcSystem.getAllNPCs()) this.registerNPC(npc.id)
     logger.info(LogModule.SYSTEM, `NPCAISystem: ${this.states.size} NPCs`)
   }
 
+  /** Give an NPC spawned after initAll() an AI state (no-op if it has one). */
+  registerNPC(npcId: string): void {
+    const npc = this.npcSystem.getNPC(npcId)
+    if (!npc || this.states.has(npcId)) return
+    this.states.set(npc.id, {
+      behaviour: 'idle',
+      thinkTimer: Math.random() * this.cfg.thinkInterval,
+      spawnPos: npc.position.clone(),
+      waypoint: null,
+      socialPartner: null,
+      socialTimer: 0,
+      socialAnimStarted: false,
+      playerNearby: false,
+    })
+  }
+
   setEnabled(v: boolean): void { this.enabled = v }
-  setPlayerPosition(p: THREE.Vector3): void { this.playerPos.copy(p) }
+  setPlayerPosition(p: THREE.Vector3): void {
+    this.playerPos.copy(p)
+    this.recordTrail(p)
+  }
+
+  // ---- party following -----------------------------------------------------
+
+  /** Player path samples, newest first (feet height). */
+  private trail: THREE.Vector3[] = []
+  /** Player position is the capsule centre; trail points are stored at the feet. */
+  private playerHalfHeight = 0.9
+
+  private recordTrail(p: THREE.Vector3): void {
+    const feet = new THREE.Vector3(p.x, p.y - this.playerHalfHeight, p.z)
+    const head = this.trail[0]
+    if (head && head.distanceToSquared(feet) < TRAIL_SPACING * TRAIL_SPACING) return
+    // A long jump (teleport, battle staging/restore) breaks the path.
+    if (head && head.distanceTo(feet) > 6) this.trail.length = 0
+    this.trail.unshift(feet)
+    if (this.trail.length > TRAIL_MAX_POINTS) this.trail.length = TRAIL_MAX_POINTS
+  }
+
+  /** Point `back` metres behind the player along their recent path. */
+  private trailPoint(back: number, out: THREE.Vector3): THREE.Vector3 {
+    let remaining = back
+    let prev = this._tmp2.set(this.playerPos.x, this.playerPos.y - this.playerHalfHeight, this.playerPos.z)
+    for (const p of this.trail) {
+      const d = prev.distanceTo(p)
+      if (d >= remaining && d > 1e-4) return out.copy(prev).lerp(p, remaining / d)
+      remaining -= d
+      prev = p
+    }
+    return out.copy(prev)
+  }
+  private _tmp2 = new THREE.Vector3()
+  private _trailOut = new THREE.Vector3()
+
+  /** Put an NPC in the player's party: it trails the player in `slot` (0..2). */
+  setPartyMember(npcId: string, slot: number | null): void {
+    this.registerNPC(npcId)
+    const ai = this.states.get(npcId)
+    const npc = this.npcSystem.getNPC(npcId)
+    if (!ai || !npc) return
+    if (slot === null) {
+      ai.partySlot = undefined
+      ai.behaviour = 'idle'
+      ai.waypoint = null
+      ai.spawnPos.copy(npc.position)
+      this.doIdle(npc)
+      return
+    }
+    ai.partySlot = slot
+    ai.behaviour = 'party-follow'
+    ai.socialPartner = null
+  }
+
+  isPartyMember(npcId: string): boolean {
+    return this.states.get(npcId)?.partySlot !== undefined
+  }
+
+  /** Snap every party follower to its trail slot (after battles / teleports). */
+  regroupParty(): void {
+    this.trail.length = 0
+    for (const [id, ai] of this.states) {
+      if (ai.partySlot === undefined) continue
+      const npc = this.npcSystem.getNPC(id)
+      if (!npc) continue
+      this.placeBehindPlayer(npc, ai.partySlot)
+    }
+  }
+
+  private placeBehindPlayer(npc: NPCInstance, slot: number): void {
+    const spec = PARTY_TRAIL[slot] ?? PARTY_TRAIL[PARTY_TRAIL.length - 1]
+    const yaw = this.playerYaw
+    const fx = Math.sin(yaw), fz = Math.cos(yaw)
+    const x = this.playerPos.x - fx * spec.back + fz * spec.side
+    const z = this.playerPos.z - fz * spec.back - fx * spec.side
+    const gH = this.collisionSystem.getGroundHeight(x, z, this.playerPos.y + 0.5)
+    npc.position.set(x, gH > -Infinity ? gH : this.playerPos.y - this.playerHalfHeight, z)
+    npc.rotation = yaw
+    npc.velocity.set(0, 0, 0)
+    npc.animParams.speed = 0
+    npc.model.position.copy(npc.position)
+  }
+
+  private playerYaw = 0
+  setPlayerYaw(yaw: number): void { this.playerYaw = yaw }
+
+  /**
+   * Party followers always walk near the player, so they only offer TALK when
+   * the player turns to face them up close (otherwise they'd steal the prompt).
+   */
+  isTalkableFollower(npcId: string): boolean {
+    const npc = this.npcSystem.getNPC(npcId)
+    if (!npc) return false
+    const dx = npc.position.x - this.playerPos.x, dz = npc.position.z - this.playerPos.z
+    const dist = Math.hypot(dx, dz)
+    if (dist > 2.4) return false
+    if (dist < 0.3) return true
+    const dot = (dx * Math.sin(this.playerYaw) + dz * Math.cos(this.playerYaw)) / dist
+    return dot > 0.75
+  }
+
+  private doPartyFollow(npc: NPCInstance, ai: AIState, dt: number): void {
+    const slot = ai.partySlot ?? 0
+    const spec = PARTY_TRAIL[slot] ?? PARTY_TRAIL[PARTY_TRAIL.length - 1]
+    const playerFeetY = this.playerPos.y - this.playerHalfHeight
+    const flatDist = Math.hypot(npc.position.x - this.playerPos.x, npc.position.z - this.playerPos.z)
+    if (flatDist > PARTY_TELEPORT_DIST || Math.abs(npc.position.y - playerFeetY) > 4) {
+      this.placeBehindPlayer(npc, slot)
+      return
+    }
+
+    const target = this.trailPoint(spec.back, this._trailOut)
+    // Sideways spread, perpendicular to the path direction at that point.
+    if (spec.side !== 0) {
+      const ahead = this.trailPoint(Math.max(0, spec.back - 0.8), this._waypointScratch)
+      const dx = ahead.x - target.x, dz = ahead.z - target.z
+      const len = Math.hypot(dx, dz)
+      if (len > 1e-3) { target.x += (dz / len) * spec.side; target.z += (-dx / len) * spec.side }
+    }
+
+    const dir = this._tmp.copy(target).sub(npc.position)
+    dir.y = 0
+    const dist = dir.length()
+    if (dist < 0.25) {
+      npc.velocity.set(0, 0, 0); npc.animParams.speed = 0; npc.state = 'idle'
+      // Idle followers face the player.
+      const tx = this.playerPos.x - npc.position.x, tz = this.playerPos.z - npc.position.z
+      if (tx * tx + tz * tz > 0.01) npc.rotation = Math.atan2(tx, tz)
+      return
+    }
+    dir.normalize()
+    // Catch-up speed grows with the gap, so followers keep pace with walk / run / sprint.
+    const speed = Math.min(PARTY_MAX_SPEED, Math.max(this.cfg.walkSpeed, dist * 3.2))
+    const step = Math.min(dist, speed * dt)
+    npc.velocity.copy(dir).multiplyScalar(speed)
+    npc.position.x += dir.x * step
+    npc.position.z += dir.z * step
+    const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z, Math.max(npc.position.y, playerFeetY) + NPC_STEP_PROBE)
+    if (gH > -Infinity) npc.position.y = gH
+    npc.rotation = Math.atan2(dir.x, dir.z)
+    npc.animParams.speed = speed
+    npc.state = 'walking'
+  }
 
   // ---- ability hooks (Cloak / Sand / Avoid / Sleep) ------------------------
 
@@ -141,6 +303,11 @@ export class NPCAISystem {
       if (!ai) continue
       if (this.sleepingUntil.size && this.isSleeping(npc.id)) continue
 
+      if (ai.partySlot !== undefined) {
+        if (!this.partyFrozen) this.doPartyFollow(npc, ai, dt)
+        continue
+      }
+
       // Distance-based AI throttling: scale think interval + freeze distant NPCs
       const distToPlayer = npc.position.distanceTo(this.playerPos)
       if (distToPlayer > this.aiFreezeDistance) continue // fully frozen
@@ -158,6 +325,10 @@ export class NPCAISystem {
   }
 
   // ---- think ---------------------------------------------------------------
+
+  /** Battles / dialogue stage party members themselves. */
+  private partyFrozen = false
+  setPartyFrozen(frozen: boolean): void { this.partyFrozen = frozen }
 
   private think(npc: NPCInstance, ai: AIState): void {
     // Group followers always stay in group-wander — don't apply solo logic
@@ -192,7 +363,7 @@ export class NPCAISystem {
     // try socialize
     if (Math.random() < this.cfg.socializeChance) {
       const nearby = this.npcSystem.getNPCsInRadius(npc.position, this.cfg.socialRange)
-        .filter(n => n.id !== npc.id && this.states.get(n.id)?.behaviour !== 'socialize')
+        .filter(n => n.id !== npc.id && this.states.get(n.id)?.behaviour !== 'socialize' && this.states.get(n.id)?.partySlot === undefined)
       if (nearby.length) {
         this.startSocialize(npc, ai, nearby[Math.floor(Math.random() * nearby.length)])
         return
@@ -219,6 +390,7 @@ export class NPCAISystem {
       case 'follow':        if (!ai.waypoint) ai.waypoint = new THREE.Vector3(); ai.waypoint.copy(this.playerPos); this.doMove(npc, ai, dt); break
       case 'flee':          this.doFlee(npc, ai, dt); break
       case 'group-wander':  this.doGroupFollow(npc, ai, dt); break
+      case 'party-follow':  this.doPartyFollow(npc, ai, dt); break
     }
   }
 
@@ -338,6 +510,7 @@ export class NPCAISystem {
     const npc = this.npcSystem.getNPC(npcId)
     if (!ai || !npc) return
     if (this.npcSystem.isDefeated(npcId)) return
+    if (ai.partySlot !== undefined) { ai.behaviour = 'party-follow'; return }
     ai.behaviour = 'idle'
     ai.waypoint = null
     npc.velocity.set(0, 0, 0)
@@ -367,6 +540,8 @@ export class NPCAISystem {
 
     const nearby = this.npcSystem.getNPCsInRadius(triggerNpc.position, this.clusterRadius)
       .filter(n => n.id !== triggerNpcId)
+      // Recruitables and party members stay out of clusters (and never flee).
+      .filter(n => !isFriendlyClass(n.npcClass))
       .filter(n => !this.npcSystem.isDefeated(n.id))
       .filter(n => !this.npcSystem.isInteractionOnCooldown(n.id))
 
@@ -486,6 +661,11 @@ export class NPCAISystem {
 
   getBehaviour(npcId: string): AIBehaviour | undefined { return this.states.get(npcId)?.behaviour }
   isPlayerNearby(npcId: string): boolean { return this.states.get(npcId)?.playerNearby ?? false }
+
+  getPartyNpcIds(): string[] {
+    return [...this.states.entries()].filter(([, ai]) => ai.partySlot !== undefined)
+      .sort((a, b) => (a[1].partySlot ?? 0) - (b[1].partySlot ?? 0)).map(([id]) => id)
+  }
 
   getInteractableNPCs(range = 4): NPCInstance[] {
     return this.npcSystem.getNPCsInRadius(this.playerPos, range)

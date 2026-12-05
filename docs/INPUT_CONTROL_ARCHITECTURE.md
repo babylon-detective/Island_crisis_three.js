@@ -41,10 +41,12 @@ Three rules apply to every menu:
 2. **No cancel button outside battle.** Each list ends with an explicit
    opt-out slot, such as `↩ Close`, `↩ Back` or `↩ Stay`. A dialogue tree ends
    with a "Goodbye" choice. **Battle exception:** `L` / `B` steps back one menu
-   layer (target → ring → action bar); the `↩ Back` slots stay for touch.
+   layer (target → ring → action bar → the previous party member's command);
+   the `↩ Back` slots stay for touch.
 3. **Toggle to close.** A menu closes with the same control that opened it:
-   `J`/`X`/⚡ for the Quick Menu, and `I`/`Y`/≡ for the Deep Menu. Neither is
-   available in battle — items and abilities come from the `ITM` / `ABL` icons.
+   `J`/`X`/⚡ for the Quick Menu, and `I`/`Y`/≡ for the Deep Menu. Neither
+   opens in battle — items and abilities come from the `ITM` / `ABL` icons, and
+   in battle `J`/`X` opens the Macro picker (`MCR`) while `I`/`Y` toggles AUTO.
 4. **No control legends.** Menus, prompts and HUD show no "K Confirm"-style
    helper text; continue prompts are a bare `▶` glyph (tappable on touch).
 
@@ -127,15 +129,20 @@ The core rule is still:
 
 ### Battle modal state
 
-- Two-step selection in `BattleSystem`:
+- Party-vs-party turns (`docs/PARTY_AND_TURNS.md`). In the command phase each
+  living party member, fastest first, gets the action bar (allies:
+  ATK ABL GRD ITM MCR; the Player also has TLK and ESC):
   1. ◀ ▶ highlights an action, then confirm.
-  2. If the action needs a target and the group has more than one enemy,
-     ◀ ▶ cycles through the enemies and a trailing `↩ Back` slot, then
-     confirm.
-- `ITM` / `ABL` open the battle rings (battle loadout). Choosing an ability
-  that targets an enemy leads into step 2. `J`/`X` and `I`/`Y` do nothing.
-- `L` / `B` steps back: target select → the ABL ring (if the ability came from
-  it) or the action bar; ring → action bar.
+  2. If the action needs a target and there is more than one candidate,
+     ◀ ▶ cycles through them (enemies, or party members for heals / items)
+     and a trailing `↩ Back` slot, then confirm.
+- `ITM` / `ABL` open the battle rings centred on that member (the Player's
+  battle loadout, or the ally's own abilities).
+- `L` / `B` steps back: target → ring → action bar → the previous member's
+  command (popped from the queue). With AUTO on, `L` / `B` turns AUTO off.
+- `J` / `X` / `MCR` opens the Macro picker (◀ ▶ + confirm runs one for the
+  remaining members). `I` / `Y` / the `AUTO` badge repeats the last macro
+  every round.
 - Changing target (◀ ▶) sweeps the camera onto the new enemy and moves the
   ground target marker.
 - Escape is a normal battle-bar action (`ESC`).
@@ -355,8 +362,9 @@ Whenever input changes, verify all of these:
   actions and targets.
 - `L` / `B` starts a fight near an enemy.
 - `J` / `X` / ⚡ opens and closes the Quick Menu in the field and in dialogue
-  (items + abilities, ring visible in the dialogue shot), and does nothing in battle. `I` / `Y` do nothing in battle.
-- In battle, `L` / `B` steps back target → ring → action bar.
+  (items + abilities, ring visible in the dialogue shot). In battle `J` / `X`
+  opens the Macro picker and `I` / `Y` toggles AUTO.
+- In battle, `L` / `B` steps back target → ring → action bar → previous member.
 - `W` / `S` (▲ ▼) switches between the Items and Abilities rings.
 - `I` / `Y` / ≡ opens and closes the system Menu. The ABILITIES card tree
   expands with confirm.

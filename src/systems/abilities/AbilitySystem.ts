@@ -40,12 +40,18 @@ export interface BattleAbilityContext {
   getEnemies(): BattleTarget[]
   /** Apply final damage to an enemy (battle handles defeat/victory bookkeeping). */
   damageEnemy(target: BattleTarget, amount: number): void
+  /** Party member chosen for an 'ally' ability (lowest HP % when absent). */
+  getSelectedAlly?(): BattleTarget | null
 }
 
 // ─── Party ───────────────────────────────────────────────────────────────────
 
 export interface PartyMember extends BattleTarget {
   setHP(value: number): void
+  /** Allies carry their own EP pool; the Player (no getEP) uses the system pool. */
+  getEP?(): number
+  getMaxEP?(): number
+  setEP?(value: number): void
 }
 
 // ─── Field services (implemented by main.ts) ─────────────────────────────────
@@ -182,6 +188,24 @@ export class AbilitySystem {
     return this.party[0] ?? null
   }
 
+  removePartyMember(id: string): void {
+    this.party = this.party.filter(m => m.id !== id || m === this.party[0])
+  }
+
+  getPartyMember(id: string): PartyMember | null {
+    return this.party.find(m => m.id === id) ?? null
+  }
+
+  /** EP of a member (allies have their own pool). */
+  getMemberEP(member: PartyMember | null): number {
+    return member?.getEP ? member.getEP() : this.getEP()
+  }
+
+  private setMemberEP(member: PartyMember, value: number): void {
+    if (member.setEP) member.setEP(value)
+    else this.setEP(value)
+  }
+
   onEvent(cb: (e: AbilityEvent) => void): () => void {
     this.listeners.push(cb)
     return () => { this.listeners = this.listeners.filter(l => l !== cb) }
@@ -299,24 +323,31 @@ export class AbilitySystem {
     this.charges[element] = Math.max(0, Math.min(this.config.chargeMax, value))
   }
 
-  /** Why an ability can't be used right now, or null if it can. */
-  checkUsable(id: string, context: AbilityContext): string | null {
+  /**
+   * Why an ability can't be used right now, or null if it can.
+   * `casterId` picks the party member (allies use their own EP and their own
+   * signature list, so the learned check applies to the Player only).
+   */
+  checkUsable(id: string, context: AbilityContext, casterId?: string): string | null {
     const def = this.defs.get(id)
     if (!def) return 'Unknown ability.'
-    if (!this.learned.has(id)) return 'Not learned.'
+    const leader = this.getLeader()
+    const caster = (casterId ? this.getPartyMember(casterId) : null) ?? leader
+    const isLeader = !caster || caster === leader
+    if (isLeader && !this.learned.has(id)) return 'Not learned.'
     const expr = context === 'battle' ? def.battle : def.field
     if (!expr) return context === 'battle' ? 'No effect in battle.' : 'Battle only.'
-    if (this.ep < def.cost) return 'Not enough EP.'
-    const leader = this.getLeader()
-    if (context === 'battle' && leader?.status.has('bind')) return 'Bound — abilities are sealed.'
+    if (this.getMemberEP(caster) < def.cost) return 'Not enough EP.'
+    if (context === 'battle' && caster?.status.has('bind')) return 'Bound — abilities are sealed.'
     if (def.battle?.charges && context === 'battle' && this.charges[def.element] < def.battle.charges) {
       return `Needs ${def.battle.charges} ${def.element} charges (${this.charges[def.element]}).`
     }
     return null
   }
 
-  private spend(def: AbilityDefinition): number {
-    this.setEP(this.ep - def.cost)
+  private spend(def: AbilityDefinition, caster?: PartyMember | null): number {
+    if (caster) this.setMemberEP(caster, this.getMemberEP(caster) - def.cost)
+    else this.setEP(this.ep - def.cost)
     return def.cost
   }
 
@@ -337,21 +368,21 @@ export class AbilitySystem {
   // BATTLE LOOP
   // ══════════════════════════════════════════════════════════════════════════
 
-  castInBattle(id: string, ctx: BattleAbilityContext): AbilityResult {
-    const blocked = this.checkUsable(id, 'battle')
+  castInBattle(id: string, ctx: BattleAbilityContext, casterId?: string): AbilityResult {
+    const blocked = this.checkUsable(id, 'battle', casterId)
     const def = this.defs.get(id)
     if (blocked || !def?.battle) return this.finish(id, 'battle', { ok: false, messages: [blocked ?? 'Cannot use that.'], spent: 0 })
 
-    const caster = this.getLeader()
+    const caster = (casterId ? this.getPartyMember(casterId) : null) ?? this.getLeader()
     if (!caster) return this.finish(id, 'battle', { ok: false, messages: ['No caster.'], spent: 0 })
 
-    const targets = this.resolveBattleTargets(def.battle.target, ctx)
+    const targets = this.resolveBattleTargets(def.battle.target, ctx, caster)
     if (targets.length === 0) {
       const msg = def.battle.target === 'fallen-ally' ? 'No one has fallen.' : 'No valid target.'
       return this.finish(id, 'battle', { ok: false, messages: [msg], spent: 0 })
     }
 
-    const spent = this.spend(def)
+    const spent = this.spend(def, caster)
     if (def.battle.charges) this.charges[def.element] -= def.battle.charges
     const messages: string[] = [`${caster.name} uses ${def.icon} ${def.name}!`]
     let damageDealt = 0
@@ -372,7 +403,7 @@ export class AbilitySystem {
     return this.finish(id, 'battle', { ok: true, messages, spent })
   }
 
-  private resolveBattleTargets(mode: string, ctx: BattleAbilityContext): BattleTarget[] {
+  private resolveBattleTargets(mode: string, ctx: BattleAbilityContext, caster: PartyMember): BattleTarget[] {
     const alive = this.party.filter(m => !m.isDown())
     switch (mode) {
       case 'enemy': {
@@ -380,13 +411,19 @@ export class AbilitySystem {
         return t && !t.isDown() ? [t] : []
       }
       case 'all-enemies': return ctx.getEnemies().filter(e => !e.isDown())
-      case 'self': return alive.slice(0, 1)
+      case 'self': return caster.isDown() ? [] : [caster]
       case 'ally': {
+        const chosen = ctx.getSelectedAlly?.()
+        if (chosen && !chosen.isDown()) return [chosen]
         const sorted = [...alive].sort((a, b) => a.getHP() / a.getMaxHP() - b.getHP() / b.getMaxHP())
         return sorted.slice(0, 1)
       }
       case 'all-allies': return alive
-      case 'fallen-ally': return this.party.filter(m => m.isDown()).slice(0, 1)
+      case 'fallen-ally': {
+        const chosen = ctx.getSelectedAlly?.()
+        if (chosen && chosen.isDown()) return [chosen]
+        return this.party.filter(m => m.isDown()).slice(0, 1)
+      }
       default: return []
     }
   }
@@ -455,7 +492,7 @@ export class AbilitySystem {
         const pool = this.enemyEp.get(target.id) ?? this.config.enemyEp
         const stolen = Math.min(pool, effect.amount)
         this.enemyEp.set(target.id, pool - stolen)
-        this.restoreEP(stolen)
+        this.setMemberEP(caster, this.getMemberEP(caster) + stolen)
         return { damage: 0, message: stolen ? `${caster.name} absorbs ${stolen} EP.` : `${target.name} has no EP left.` }
       }
     }

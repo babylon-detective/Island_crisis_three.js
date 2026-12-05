@@ -412,7 +412,7 @@ export function createPlayerStateMachineConfig(
 }
 
 /**
- * Create a simple NPC state machine (idle + walk only).
+ * Create a simple NPC state machine (idle / walk / run / death).
  */
 export function createNPCStateMachineConfig(
   characterId: string,
@@ -426,11 +426,14 @@ export function createNPCStateMachineConfig(
     states: [
       { name: 'idle', clipName: 'idle' },
       { name: 'walk', clipName: 'walk' },
+      { name: 'run', clipName: 'run' },
       { name: 'death', clipName: 'death' },
     ],
     transitions: [
       { from: '*', to: 'death', condition: () => p().isDead, priority: 100 },
-      { from: '*', to: 'walk',  condition: () => p().speed > 0.5, priority: 10 },
+      // Only party followers move fast enough to run (they keep pace with the player).
+      { from: '*', to: 'run',   condition: () => p().speed > 3.2, priority: 20 },
+      { from: '*', to: 'walk',  condition: () => p().speed > 0.5 && p().speed <= 3.2, priority: 10 },
       { from: '*', to: 'idle',  condition: () => p().speed <= 0.5, priority: 0 },
     ],
   }

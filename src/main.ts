@@ -39,6 +39,7 @@ import { VFXSystem } from './systems/vfx/VFXSystem'
 import { AbilityCastPresenter } from './systems/vfx/AbilityCastPresenter'
 import { createAbilitiesMenuCard } from './systems/abilities/AbilityMenuCard'
 import { createLoadoutMenuCard } from './systems/LoadoutMenuCard'
+import { createMacroMenuCard } from './systems/party/MacroMenuCard'
 import { BattleAnimSync, registerDefaultSyncPoints } from './systems/BattleAnimSync'
 import { MenuSystem, type PlayerMenuStats } from './systems/MenuSystem'
 import { ItemSystem } from './systems/ItemSystem'
@@ -54,6 +55,7 @@ import { PlayerStatsSystem } from './systems/PlayerStatsSystem'
 import { InventoryDisplay } from './systems/InventoryDisplay'
 import { SoundSystem } from './systems/SoundSystem'
 import { MoonCycle, type MoonPhase } from './systems/MoonCycle'
+import { PartyRoster, ALLY_DEFS, ALLY_IDS, type AllyId, type AllyDefinition } from './systems/party/PartyRoster'
 import { MoonPhaseHUD } from './systems/MoonPhaseHUD'
 import { ClimbSystem } from './systems/ClimbSystem'
 import { WaterSystem } from './systems/WaterSystem'
@@ -980,6 +982,8 @@ class IntegratedThreeJSApp {
   /** Moon phase (48 footsteps each) → battle theme + top-center icon. */
   private moonCycle: MoonCycle = new MoonCycle()
   private moonHUD: MoonPhaseHUD | null = null
+  /** Recruitable allies (Ember / Vesper / Sol) — see docs/PARTY_AND_TURNS.md. */
+  private partyRoster: PartyRoster = new PartyRoster()
   private climbSystem: ClimbSystem | null = null
 
   // Pause system
@@ -1130,12 +1134,35 @@ class IntegratedThreeJSApp {
       )
       // Wire audio so footstep SFX plays in-world
       if (this.soundSystem) this.playerController.setSoundSystem(this.soundSystem)
-      this.playerController.setStepListener(() => this.moonCycle.addStep())
+      this.playerController.setStepListener(() => {
+        this.moonCycle.addStep()
+        this.partyRoster.regen(0.25)
+      })
       this.moonHUD = new MoonPhaseHUD(this.moonCycle)
       this.moonCycle.onChange(phase => {
         console.log(`🌙 Moon: ${this.moonCycle.describe()}`)
         void this.soundSystem.preloadBattleTheme(phase)
       })
+      // Debug: party() → roster, recruit('ember'|'vesper'|'sol'), partyReset(), gold(n)
+      {
+        const w = window as unknown as Record<string, unknown>
+        w.party = () => this.partyRoster.describe()
+        w.recruit = (id: AllyId) => {
+          if (!ALLY_IDS.includes(id)) return `Unknown ally. Try: ${ALLY_IDS.join(', ')}`
+          this.recruitAlly(id)
+          this.npcAISystem?.regroupParty()
+          return this.partyRoster.describe()
+        }
+        w.partyReset = () => {
+          this.partyRoster.dismissAll()
+          this.gameFlags.setQuestStage('sol_task', 0)
+          this.gameFlags.setQuestStage('sol_kills', 0)
+          for (const id of ALLY_IDS) this.refreshRecruitDialogue(id)
+          return this.partyRoster.describe()
+        }
+        w.partyHeal = () => { this.partyRoster.restoreAll(); this.playerStats.setHP(this.playerStats.getMaxHP()); return this.partyRoster.describe() }
+        w.gold = (n = 30) => { this.itemSystem?.addItem('gold_coin', n); return `Gold: ${this.itemSystem?.findSlot('gold_coin')?.quantity ?? 0}` }
+      }
       // Debug: moon() → state, moon('eclipse'|'new'|…) → jump, moon(+n) → advance n phases
       ;(window as unknown as Record<string, unknown>).moon = (arg?: MoonPhase | number | 'reset') => {
         if (arg === 'reset') this.moonCycle.reset()
@@ -1351,6 +1378,9 @@ class IntegratedThreeJSApp {
       await this.npcAISystem.spawnFormationGroup('unit-green', 'green', new THREE.Vector3( 22, 0, -22), 4, 3)
       await this.npcAISystem.spawnFormationGroup('unit-blue',  'blue',  new THREE.Vector3(  0, 0,  28), 4, 3)
 
+      // Recruitable party members (orange / purple / yellow), scattered across the island
+      await this.spawnRecruits()
+
       // Register all NPCs with distance LOD system
       for (const npc of this.npcSystem.getAllNPCs()) {
         this.distanceLOD.registerNPC(npc.model)
@@ -1384,6 +1414,9 @@ class IntegratedThreeJSApp {
       this.battleSystem.setPlayerController(this.playerController)
       this.battleSystem.setSoundSystem(this.soundSystem)
       this.battleSystem.setMoonPhaseSource(() => this.moonCycle.getPhase())
+      this.battleSystem.setPartyRoster(this.partyRoster)
+      this.battleSystem.setGroundSampler((x, z, probeY) => this.collisionSystem.getGroundHeight(x, z, probeY))
+      this.battleSystem.setEnemyDefeatedListener((_id, npcClass) => this.onEnemyDefeatedForQuests(npcClass))
       this.battleSystem.setItemSystem(this.itemSystem)
       this.battleSystem.setInputMode(this.activeInputMode)
       this.battleSystem.setPauseCallback(() => this.togglePause())
@@ -1454,6 +1487,13 @@ class IntegratedThreeJSApp {
         items: this.itemSystem,
         playSfx: id => this.soundSystem?.playUISfx(id),
       }), 3)
+      // MACRO — one round of party commands, run in battle with MCR / J, repeated by AUTO / I
+      this.menuSystem.addCard(createMacroMenuCard({
+        abilities: this.abilityRuntime.abilities,
+        items: this.itemSystem,
+        roster: this.partyRoster,
+        playSfx: id => this.soundSystem?.playUISfx(id),
+      }), 4)
       this.menuSystem.setInputMode(this.activeInputMode)
       // Universal confirm/fight must not leak into the world while a menu owns input.
       this.playerController.setContextInputBlocker(() =>
@@ -1533,13 +1573,219 @@ class IntegratedThreeJSApp {
   /**
    * Register example dialogue trees so the player can test interaction.
    */
+  // ==========================================================================
+  // PARTY — recruitable allies (docs/PARTY_AND_TURNS.md)
+  // ==========================================================================
+
+  /** Hand-picked spots; each snaps to the nearest dry ground within a few metres. */
+  private static readonly RECRUIT_SPOTS: Record<AllyId, [number, number]> = {
+    ember: [34, 10],
+    vesper: [-34, 24],
+    sol: [-6, -40],
+  }
+
+  /** Clips the allies need beyond the NPC defaults (battle + party follow). */
+  private static readonly ALLY_CLIPS = [
+    'run', 'attack', 'attack_cross', 'hit', 'wave', 'interact',
+    'spell_enter', 'spell_idle', 'spell_shoot', 'spell_exit', 'pistol_aim', 'pistol_shoot',
+  ]
+
+  private findDryGround(x0: number, z0: number): THREE.Vector3 {
+    const isDry = (x: number, z: number): number | null => {
+      const g = this.collisionSystem.getGroundHeight(x, z)
+      if (!(g > -Infinity)) return null
+      const water = this.waterSystem.sample(x, z)
+      if (water && g < water.meanY + 0.25) return null
+      return g
+    }
+    for (let r = 0; r <= 24; r += 2) {
+      const steps = r === 0 ? 1 : Math.max(8, Math.round(r * 2))
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2
+        const x = x0 + Math.cos(a) * r
+        const z = z0 + Math.sin(a) * r
+        const g = isDry(x, z)
+        if (g !== null) return new THREE.Vector3(x, g, z)
+      }
+    }
+    const g = this.collisionSystem.getGroundHeight(x0, z0)
+    return new THREE.Vector3(x0, g > -Infinity ? g : 0, z0)
+  }
+
+  private async spawnRecruits(): Promise<void> {
+    if (!this.npcSystem || !this.npcAISystem) return
+    for (const id of ALLY_IDS) {
+      const def = ALLY_DEFS[id]
+      const [x, z] = IntegratedThreeJSApp.RECRUIT_SPOTS[id]
+      const pos = this.findDryGround(x, z)
+      await this.npcSystem.spawn({ id: def.npcId, npcClass: def.npcClass, position: pos, rotation: Math.random() * Math.PI * 2 }, IntegratedThreeJSApp.ALLY_CLIPS)
+      this.npcAISystem.registerNPC(def.npcId)
+      console.log(`🧑‍🤝‍🧑 ${def.name} (${def.npcClass}) waiting at (${pos.x.toFixed(1)}, ${pos.y.toFixed(1)}, ${pos.z.toFixed(1)})`)
+    }
+    this.partyRoster.onChange(() => this.applyPartyFollowers())
+    this.applyPartyFollowers()
+    // Recruited allies (saved) start the session right behind the player.
+    this.npcAISystem.setPlayerPosition(this.playerController.getPosition())
+    this.npcAISystem.setPlayerYaw(this.playerController.getFacingYaw())
+    this.npcAISystem.regroupParty()
+  }
+
+  /** Travelling allies trail the player in slots 0..2; waiting allies stay put. */
+  private applyPartyFollowers(): void {
+    if (!this.npcAISystem) return
+    let slot = 0
+    for (const def of Object.values(ALLY_DEFS)) {
+      if (this.partyRoster.isFollowing(def.id)) this.npcAISystem.setPartyMember(def.npcId, slot++)
+      else if (this.npcAISystem.isPartyMember(def.npcId)) this.npcAISystem.setPartyMember(def.npcId, null)
+    }
+  }
+
+  private recruitAlly(id: AllyId): void {
+    if (!this.partyRoster.recruit(id)) return
+    const def = ALLY_DEFS[id]
+    this.abilityRuntime?.hud.toast(`${def.name} joined the party!`, 'ok')
+    this.soundSystem.playJingle('stats')
+    this.refreshRecruitDialogue(id)
+  }
+
+  /** Sol's task: defeat three red hostiles. */
+  private static readonly SOL_KILLS_NEEDED = 3
+
+  private onEnemyDefeatedForQuests(npcClass: string): void {
+    if (npcClass !== 'red' || this.gameFlags.getQuestStage('sol_task') !== 1) return
+    const kills = this.gameFlags.getQuestStage('sol_kills') + 1
+    this.gameFlags.setQuestStage('sol_kills', kills)
+    if (kills >= IntegratedThreeJSApp.SOL_KILLS_NEEDED) {
+      this.gameFlags.setQuestStage('sol_task', 2)
+      this.abilityRuntime?.hud.toast("Sol's task is done — return to Sol.", 'ok')
+    } else {
+      this.abilityRuntime?.hud.toast(`Sol's task: ${kills}/${IntegratedThreeJSApp.SOL_KILLS_NEEDED} red watchers defeated.`, 'info')
+    }
+    this.refreshRecruitDialogue('sol')
+  }
+
+  /**
+   * (Re)build a recruitable ally's dialogue for their current quest state.
+   * Called at start and whenever their quest or party status changes.
+   */
+  private refreshRecruitDialogue(id: AllyId): void {
+    if (!this.dialogueManager || !this.itemSystem) return
+    const D = DialogueManager
+    const def = ALLY_DEFS[id]
+    const items = this.itemSystem
+    const end = () => this.dialogueManager?.endDialogue()
+    const register = (start: string, nodes: ReturnType<typeof D.node>[]) =>
+      this.dialogueManager!.registerTree(D.createTree(`tree-${def.npcId}`, start, nodes), def.npcId)
+
+    if (this.partyRoster.isRecruited(id)) {
+      const following = this.partyRoster.isFollowing(id)
+      register('ally', [
+        D.node('ally', this.allyLine(def, following), [
+          following
+            ? D.choice('Wait here for a while.', 'waiting', undefined, () => { this.partyRoster.setFollowing(id, false); this.refreshRecruitDialogue(id) }, 'neutral')
+            : D.choice('Come with me.', 'coming', undefined, () => { this.partyRoster.setFollowing(id, true); this.refreshRecruitDialogue(id) }, 'neutral'),
+          D.choice('Nothing. Let\'s keep moving.', undefined, undefined, end, 'escape'),
+        ], { speaker: def.name }),
+        D.node('waiting', 'I\'ll hold this spot. Come back for me.', [], { speaker: def.name, isTerminal: true }),
+        D.node('coming', 'Right behind you.', [], { speaker: def.name, isTerminal: true }),
+      ])
+      return
+    }
+
+    const joined = D.node('joined', `${def.name} joined the party! ${def.role}.`, [], { speaker: def.name, isTerminal: true })
+    const later = D.node('later', 'I\'ll be here.', [], { speaker: def.name, isTerminal: true })
+
+    if (id === 'ember') {
+      // Asks for an item.
+      register('ask', [
+        D.node('ask', "Name's Ember. I hit hard, but fists won't cut it out here. Bring me a real blade — an Iron Sword — or three Wood Planks for a club, and I'll fight at your side.", [
+          D.choice('Take my Iron Sword.', 'joined', () => items.hasItem('iron_sword'), () => {
+            if (items.isEquipped('iron_sword')) items.toggleEquip('iron_sword')
+            items.removeItem('iron_sword', 1)
+            this.recruitAlly('ember')
+          }, 'mercantile'),
+          D.choice('Here are three Wood Planks.', 'joined', () => items.hasItem('wood_plank', 3), () => {
+            items.removeItem('wood_plank', 3)
+            this.recruitAlly('ember')
+          }, 'mercantile'),
+          D.choice("I'll find something.", 'later', undefined, undefined, 'escape'),
+        ], { speaker: def.name }),
+        joined, later,
+      ])
+      return
+    }
+
+    if (id === 'vesper') {
+      // Asks for money.
+      const fee = 30
+      register('ask', [
+        D.node('ask', `I'm Vesper. I mend wounds — for a price. ${fee} gold coins and I'll travel with you and keep your party standing.`, [
+          D.choice(`Pay ${fee} gold.`, 'joined', () => items.hasItem('gold_coin', fee), () => {
+            items.removeItem('gold_coin', fee)
+            this.recruitAlly('vesper')
+          }, 'mercantile'),
+          D.choice("I don't have that much.", 'poor', () => !items.hasItem('gold_coin', fee), undefined, 'neutral'),
+          D.choice('Maybe later.', 'later', undefined, undefined, 'escape'),
+        ], { speaker: def.name }),
+        D.node('poor', 'Then win some fights. Enemies drop coin, and the island hides more.', [], { speaker: def.name, isTerminal: true }),
+        joined, later,
+      ])
+      return
+    }
+
+    // Sol — asks for a task, then a return visit.
+    const stage = this.gameFlags.getQuestStage('sol_task')
+    const kills = this.gameFlags.getQuestStage('sol_kills')
+    const need = IntegratedThreeJSApp.SOL_KILLS_NEEDED
+    if (stage >= 2) {
+      register('done', [
+        D.node('done', "You actually did it. Those red watchers won't trouble anyone now. I'm in.", [
+          D.choice("Welcome aboard.", 'joined', undefined, () => this.recruitAlly('sol'), 'neutral'),
+        ], { speaker: def.name }),
+        joined,
+      ])
+    } else if (stage === 1) {
+      register('progress', [
+        D.node('progress', `${kills}/${need} red watchers so far. Come back when it's done.`, [
+          D.choice("I'm on it.", undefined, undefined, end, 'escape'),
+        ], { speaker: def.name }),
+      ])
+    } else {
+      register('ask', [
+        D.node('ask', `Sol. Fastest feet on the island. I don't follow just anyone — drive off ${need} of the red watchers, then come back and I'll join you.`, [
+          D.choice('Deal.', 'accepted', undefined, () => {
+            this.gameFlags.setQuestStage('sol_task', 1)
+            this.gameFlags.setQuestStage('sol_kills', 0)
+            this.refreshRecruitDialogue('sol')
+          }, 'aggressive'),
+          D.choice('Not now.', 'later', undefined, undefined, 'escape'),
+        ], { speaker: def.name }),
+        D.node('accepted', `Good. ${need} of them. I'll be watching.`, [], { speaker: def.name, isTerminal: true }),
+        later,
+      ])
+    }
+  }
+
+  private allyLine(def: AllyDefinition, following: boolean): string {
+    if (!following) return `${def.name}: Ready to move on?`
+    switch (def.id) {
+      case 'ember': return 'Point me at something. I\'ll hit it.'
+      case 'vesper': return 'Hold still — and try not to get hurt so often.'
+      case 'sol': return "Keep up. I'll watch the flanks."
+    }
+  }
+
   private registerSampleDialogues(): void {
     if (!this.dialogueManager || !this.battleSystem || !this.npcSystem) return
+
+    // Recruitable allies get quest dialogues instead (refreshed as their quests move on)
+    for (const id of ALLY_IDS) this.refreshRecruitDialogue(id)
 
     // Give every NPC a dialogue tree
     const npcs = this.npcSystem!.getAllNPCs()
     for (let i = 0; i < npcs.length; i++) {
       const npc = npcs[i]
+      if (this.npcSystem.isFriendly(npc.id)) continue
       if (npc.npcClass === 'red') {
         const tree = DialogueManager.createTree(`tree-${npc.id}`, 'warning', [
           DialogueManager.node('warning', 'You are close enough. State your business.', [
@@ -1614,7 +1860,8 @@ class IntegratedThreeJSApp {
       isRunning: isRunning && isMoving && !isSprinting,
       isSprinting: isSprinting && isMoving,
       isAttacking: false,
-      isDead: false,
+      // A knocked-out player stays down while the allies fight on.
+      isDead: (this.battleSystem?.isBattleActive() ?? false) && this.playerStats.getHP() <= 0,
       movementX: velocity.x,
       movementZ: velocity.z,
     }
@@ -3587,6 +3834,7 @@ void main() {
         // AI is also suppressed during the Menu Event state.
         if (this.npcAISystem && !inDialogue && !inBattle && !inMenu) {
           this.npcAISystem.setPlayerPosition(this.playerController.getPosition())
+          this.npcAISystem.setPlayerYaw(this.playerController.getFacingYaw())
           this.npcAISystem.update(deltaTime)
         }
         // Keep NPC animation mixers running (for talking anim) but freeze AI movement
@@ -3872,8 +4120,9 @@ void main() {
       if (dir) consumed = this.battleSystem.handleHorizontalInput(dir > 0 ? 1 : -1, 'gamepad') || consumed
       if (input.confirmPressed) consumed = this.battleSystem.handleConfirmActionButton('gamepad') || consumed
       if (input.fightPressed) consumed = this.battleSystem.handleBackInput('gamepad') || consumed
-      // Swallow X / Y so the field toggles below never fire mid-battle.
-      if (input.quickMenuPressed || input.systemMenuPressed) consumed = true
+      // X / Y in battle: Macro picker and Auto battle (the field menus never open mid-battle).
+      if (input.quickMenuPressed) consumed = this.battleSystem.handleMacroInput('gamepad') || true
+      if (input.systemMenuPressed) consumed = this.battleSystem.toggleAutoBattle('gamepad') || true
       return consumed
     }
 

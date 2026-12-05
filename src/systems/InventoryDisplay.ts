@@ -65,6 +65,12 @@ export interface QuickMenuOpenOptions {
   tiers?: QuickMenuTier[]
   /** Battle mode: receives the chosen item/ability (or none) when the ring closes. */
   onResult?: (result: QuickMenuResult) => void
+  /** Centre the ring on another character (a party ally's battle turn). */
+  anchor?: { position: THREE.Vector3; yaw: number }
+  /** Replace the ABILITIES ring contents (an ally's own signature abilities, in order). */
+  abilityEntries?: QuickAbilityEntry[]
+  /** EP label for the ABILITIES title when abilityEntries is set (e.g. "Vesper 32/40 EP"). */
+  epLabel?: string
 }
 
 interface RingSlot {
@@ -135,6 +141,9 @@ export class InventoryDisplay {
   private soundSystem: SoundSystem | null = null
   private playerStats: PlayerStatsSystem | null = null
   private abilitySource: QuickAbilitySource | null = null
+  /** Ally ABL ring contents for the current open() (null = the player's loadout). */
+  private abilityOverride: QuickAbilityEntry[] | null = null
+  private epLabelOverride: string | null = null
 
   private isActive = false
   private mode: QuickMenuMode = 'navigation'
@@ -253,9 +262,17 @@ export class InventoryDisplay {
 
     if (mode === 'battle') this.cameraManager.battleCutTo('playerCloseUp')
 
-    this.frontYaw = this.playerController.getFacingYaw()
+    this.abilityOverride = options.abilityEntries ?? null
+    this.epLabelOverride = options.epLabel ?? null
+    this.frontYaw = options.anchor?.yaw ?? this.playerController.getFacingYaw()
     this.root = new THREE.Group()
-    this.root.position.copy(this.playerController.getPosition())
+    if (options.anchor) {
+      // Ally positions are at the feet; the player's is the capsule centre.
+      this.root.position.copy(options.anchor.position)
+      this.root.position.y += 0.9
+    } else {
+      this.root.position.copy(this.playerController.getPosition())
+    }
     this.root.position.y += 0.05
     if (mode === 'dialogue') this.anchorInDialogueShot(this.root)
     this.scene.add(this.root)
@@ -616,8 +633,8 @@ export class InventoryDisplay {
         }))
       return [...slots, close]
     }
-    const list = this.abilitySource?.list(ctx) ?? []
-    const ids = getLoadout(ctx, 'abilities', list.map(a => a.id))
+    const list = this.abilityOverride ?? this.abilitySource?.list(ctx) ?? []
+    const ids = this.abilityOverride ? list.map(a => a.id) : getLoadout(ctx, 'abilities', list.map(a => a.id))
     const slots: RingSlot[] = ids
       .map(id => list.find(a => a.id === id))
       .filter((a): a is QuickAbilityEntry => !!a)
@@ -830,7 +847,7 @@ export class InventoryDisplay {
       const tabs = [...this.rings].reverse()
         .map(r => (r === ring ? `▸ ${r.title.toUpperCase()} ◂` : r.title.toUpperCase()))
         .join('   ')
-      const ep = ring.tier === 'abilities' && this.abilitySource ? `   ·   ${this.abilitySource.getEPLabel()}` : ''
+      const ep = ring.tier === 'abilities' && this.abilitySource ? `   ·   ${this.epLabelOverride ?? this.abilitySource.getEPLabel()}` : ''
       this.overlayTitle.textContent = `${tabs}${ep}`
     }
     if (this.statusTimer === null) {

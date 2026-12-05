@@ -246,6 +246,7 @@ export class DialogueManager {
       if (!this.npcDialogueMap.has(npc.id)) continue // no dialogue tree assigned
       if (this.npcSystem.isInteractionOnCooldown(npc.id)) continue
       if (npc.npcClass === 'red' && this.npcSystem.isHostile(npc.id)) continue
+      if (this.aiSystem.isPartyMember(npc.id) && !this.aiSystem.isTalkableFollower(npc.id)) continue
       const d = npc.position.distanceTo(playerPosition)
       if (d < closestDist) {
         closestDist = d

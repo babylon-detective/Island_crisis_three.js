@@ -31,6 +31,8 @@ export interface CastPresenterDeps {
 }
 
 export interface SpellRequest {
+  /** Animated id of the caster (default: the player). Party allies pass their NPC id. */
+  casterId?: string
   def: AbilityDefinition
   loop: 'battle' | 'field'
   /** Caster feet position. */
@@ -46,6 +48,7 @@ export interface SpellRequest {
 }
 
 export interface ShotRequest {
+  casterId?: string
   casterPos: THREE.Vector3
   facing?: THREE.Vector3
   target: THREE.Vector3
@@ -55,6 +58,7 @@ export interface ShotRequest {
 }
 
 export interface ItemUseRequest {
+  casterId?: string
   casterPos: THREE.Vector3
   colors?: VFXColors
   onUse: () => void
@@ -96,12 +100,15 @@ export class AbilityCastPresenter {
 
   get busy(): boolean { return this.active }
 
-  private get casterId(): string { return this.deps.casterId ?? 'player' }
+  /** Caster of the running timeline (per request; defaults to the player). */
+  private currentCaster: string | null = null
+  private get casterId(): string { return this.currentCaster ?? this.deps.casterId ?? 'player' }
+  private get casterIsPlayer(): boolean { return this.casterId === (this.deps.casterId ?? 'player') }
 
   // ── Choreographies ───────────────────────────────────────────────────────
 
   presentSpell(req: SpellRequest): void {
-    this.begin(req.onDone)
+    this.begin(req.onDone, req.casterId)
     const t = this.timings
     const vfx = this.deps.vfx
     const recipe = getAbilityVFX(req.def, req.loop)
@@ -155,7 +162,7 @@ export class AbilityCastPresenter {
   }
 
   presentShot(req: ShotRequest): void {
-    this.begin(req.onDone)
+    this.begin(req.onDone, req.casterId)
     const t = this.timings
     const colors = req.colors ?? SHOT_COLORS
     const hands = this.handsPosition(req.casterPos, req.facing)
@@ -174,7 +181,7 @@ export class AbilityCastPresenter {
   }
 
   presentItemUse(req: ItemUseRequest): void {
-    this.begin(req.onDone)
+    this.begin(req.onDone, req.casterId)
     const t = this.timings
     const colors = req.colors ?? ITEM_COLORS
     this.anim('interact', 0.15)
@@ -204,19 +211,21 @@ export class AbilityCastPresenter {
   cancel(): void {
     this.beats = []
     this.onDone = null
-    if (this.active) this.deps.setPlayerAnimLocked(false)
+    if (this.active && this.casterIsPlayer) this.deps.setPlayerAnimLocked(false)
     this.active = false
+    this.currentCaster = null
   }
 
   // ── Internals ────────────────────────────────────────────────────────────
 
-  private begin(onDone?: () => void): void {
+  private begin(onDone?: () => void, casterId?: string): void {
     if (this.active) this.skip()
     this.active = true
     this.clock = 0
     this.beats = []
     this.onDone = onDone ?? null
-    this.deps.setPlayerAnimLocked(true)
+    this.currentCaster = casterId ?? null
+    if (this.casterIsPlayer) this.deps.setPlayerAnimLocked(true)
   }
 
   private at(time: number, fn: () => void): void {
@@ -226,7 +235,7 @@ export class AbilityCastPresenter {
   private end(time: number): void {
     this.at(time, () => {
       this.active = false
-      this.deps.setPlayerAnimLocked(false)
+      if (this.casterIsPlayer) this.deps.setPlayerAnimLocked(false)
       const cb = this.onDone
       this.onDone = null
       cb?.()

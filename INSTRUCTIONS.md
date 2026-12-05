@@ -74,11 +74,19 @@ that opened it. In battle, `L` / `B` steps back one menu layer.
 | **Enter** | **Start** | IC button | Pause (RESUME · CONTROL GUIDE · HUB) — the Control Guide shows every control for the device you're using |
 | hold toward ledge | hold toward ledge | hold toward ledge | Auto-climb |
 
-**Battle:** use ◀ ▶ to pick an action and press confirm. `ITM` / `ABL` open the
-Items / Abilities ring (battle loadout). In a group of enemies, use ◀ ▶ to pick
-a target and press confirm again. `L` / `B` steps back a layer. ATK dashes in
-(melee / unarmed) or fires from place (ranged weapon); spells and items are
-used in place with their own animation and GLSL VFX.
+**Battle (party vs party):** each living party member, fastest first, picks a
+command: ◀ ▶ and confirm, then a target (an enemy, or a party member for heals
+and items). `L` / `B` steps back a layer, and from the action bar back to the
+previous member. When everyone has chosen, all commands play out in speed
+order, misses included, and then the enemy side answers, each enemy attacking a
+party member. The faster side (average SPD + a roll; whoever started the fight
+gets a bonus) acts first. `J` / `X` / `MCR` runs a saved **macro** (one round of
+commands, edited in the Deep Menu MACRO card), and `I` / `Y` / `AUTO` repeats the
+last macro every round. ATK dashes in (melee / unarmed) or fires from place
+(ranged weapon); spells and items are used in place with their own animation
+and GLSL VFX. A fallen ally skips turns until revived (Phoenix Down, Revive);
+after a win fallen allies return with 1 HP. If the whole party falls it's
+Game Over, back to the title screen. See [`docs/PARTY_AND_TURNS.md`](docs/PARTY_AND_TURNS.md).
 
 See [`docs/ABILITY_SYSTEM.md`](docs/ABILITY_SYSTEM.md) for the full Combat / Field / Shared hierarchy.
 
@@ -661,6 +669,11 @@ Type `help()` in the browser console to see the full list. Key commands:
 | `moon('eclipse')` / `moon('waxing')` … | Jump to a phase |
 | `moon(4)` | Advance 4 phases (one rotation) |
 | `moon('reset')` | Reset the moon cycle |
+| `party()` | List the party (HP / EP / waiting) |
+| `recruit('ember' \| 'vesper' \| 'sol')` | Recruit an ally at once |
+| `partyReset()` | Dismiss all allies and reset their quests |
+| `partyHeal()` | Restore the whole party |
+| `gold(n)` | Add gold coins (default 30) |
 
 ---
 
