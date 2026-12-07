@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { GAMEPAD_LOOK, GAMEPAD_MOVE, radialDeadzone, saveGamepadLook, saveGamepadMove } from './GamepadLook'
 import * as THREE from 'three'
 import { traceInputCommand } from './InputTrace'
 
@@ -305,7 +306,6 @@ class CameraControlHandler extends BaseInputHandler {
 class GamepadInputHandler extends BaseInputHandler {
   public priority = 15 // Higher priority than camera controls
 
-  private deadzone = 0.2
   private previousState: GamepadState | null = null
 
   constructor(
@@ -323,11 +323,12 @@ class GamepadInputHandler extends BaseInputHandler {
   private handleGamepadInput(gamepad: GamepadState): void {
     if (!gamepad.connected) return
 
-    // Apply deadzone to stick inputs
-    const leftStickX = this.applyDeadzone(gamepad.axes.leftStickX)
-    const leftStickY = this.applyDeadzone(-gamepad.axes.leftStickY) // Invert Y for forward/backward
-    const rightStickX = this.applyDeadzone(gamepad.axes.rightStickX)
-    const rightStickY = this.applyDeadzone(-gamepad.axes.rightStickY) // Invert Y for camera
+    // Radial, rescaled deadzones: output starts at 0 just past the deadzone (no jump)
+    // and diagonals behave like straight directions. Right stick feel: GamepadLook.
+    const [leftStickX, leftStickY] = radialDeadzone(
+      gamepad.axes.leftStickX, -gamepad.axes.leftStickY, GAMEPAD_MOVE.deadzone, GAMEPAD_MOVE.outerDeadzone) // Y inverted: forward/backward
+    const [rightStickX, rightStickY] = radialDeadzone(
+      gamepad.axes.rightStickX, -gamepad.axes.rightStickY, GAMEPAD_LOOK.deadzone, GAMEPAD_LOOK.outerDeadzone) // Y inverted for camera
 
     // Create movement vector from left stick or D-pad
     const movement = new THREE.Vector2(leftStickX, leftStickY)
@@ -400,10 +401,6 @@ class GamepadInputHandler extends BaseInputHandler {
     this.previousState = { ...gamepad }
   }
 
-  private applyDeadzone(value: number): number {
-    return Math.abs(value) < this.deadzone ? 0 : value
-  }
-
   private wasButtonPressed(button: keyof GamepadState['buttons'], currentState: GamepadState): boolean {
     const current = currentState.buttons[button]
     const previous = this.previousState?.buttons[button] || false
@@ -436,8 +433,16 @@ class GamepadInputHandler extends BaseInputHandler {
     return 0
   }
 
+  /** Left-stick (movement) inner deadzone — persisted with GamepadMove. */
   public setDeadzone(deadzone: number): void {
-    this.deadzone = Math.max(0, Math.min(1, deadzone))
+    GAMEPAD_MOVE.deadzone = Math.max(0, Math.min(0.9, deadzone))
+    saveGamepadMove()
+  }
+
+  /** Right-stick (camera) inner deadzone — persisted with the rest of GamepadLook. */
+  public setRightStickDeadzone(deadzone: number): void {
+    GAMEPAD_LOOK.deadzone = Math.max(0, Math.min(0.9, deadzone))
+    saveGamepadLook()
   }
 }
 

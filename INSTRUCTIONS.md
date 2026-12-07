@@ -75,6 +75,19 @@ that opened it. In battle, `L` / `B` steps back one menu layer.
 | **Enter** | **Start** | IC button | Pause (RESUME · CONTROL GUIDE · HUB) — the Control Guide shows every control for the device you're using |
 | hold toward ledge | hold toward ledge | hold toward ledge | Auto-climb |
 
+**Gamepad movement:** from half tilt upward the left stick moves exactly as fast
+as the D-pad, in any direction; lighter tilts creep. Tune it under **Camera ›
+🎮 Gamepad move**.
+
+**Swimming NPCs:** NPCs follow the player's swim rules (`SWIM_RULES` in
+`WaterSystem.ts`): deeper than 1.3 m they float with the swim / swim_idle clips,
+moving at 60 % speed, and below 1.0 m they stand up and walk out.
+
+**Gamepad camera:** the right stick has a radial deadzone, a response curve
+(fine near the centre) and an eased turn rate (about 170°/s, rising when held at
+full tilt). Tune it in the debug editor (F2) under **Camera › 🎮 Gamepad look**;
+your values are saved. See `docs/INPUT_CONTROL_ARCHITECTURE.md` › Gamepad.
+
 **Battle (party vs party):** each living party member, fastest first, picks a
 command: ◀ ▶ and confirm, then a target (an enemy, or a party member for heals
 and items). `L` / `B` steps back a layer, and from the action bar back to the

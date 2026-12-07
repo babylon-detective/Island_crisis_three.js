@@ -73,7 +73,7 @@ item and ability systems (`npcReady`), then calls `saveSystem.load(slot)` or
 The Keeper is an NPC of class `white` (`NPCSystem`). It's in
 `FRIENDLY_CLASSES`, so it never clusters, flees or fights, and `L` / `B` does
 nothing near it. It isn't registered with `NPCAISystem`, so it never wanders.
-`SavePointSystem` turns it to face you when you're within 6 m.
+`SavePointSystem` turns it to face you when you're within 6 m. It's still talkable: `NPCAISystem.getInteractableNPCs` accepts friendly NPCs that have no AI state, so the TALK prompt shows within normal talk range.
 
 ### Hologram effects (`objId: hologram`)
 

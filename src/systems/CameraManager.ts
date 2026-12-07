@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { BattleCameraController } from './BattleCameraController'
+import { GAMEPAD_LOOK } from './GamepadLook'
 import type { BattleShotType, BattleCameraShot } from './BattleCameraController'
 
 export type CameraMode = 'thirdperson' | 'dialogue' | 'battle' | 'menu'
@@ -134,6 +135,9 @@ export class CameraManager {
   // Third-person orbit state
   private tpYaw: number = 0
   private tpPitch: number = 0.3
+  /** Eased right-stick angular velocity (rad/s) and full-tilt hold time — GamepadLook. */
+  private gpLookVel = new THREE.Vector2()
+  private gpFullTiltTime = 0
   private tpCurrentPos: THREE.Vector3 = new THREE.Vector3()
   private tpCurrentLookAt: THREE.Vector3 = new THREE.Vector3()
   private tpInitialised: boolean = false
@@ -803,22 +807,45 @@ export class CameraManager {
   }
 
   /**
-   * Update camera rotation from gamepad input.
+   * Update camera rotation from the right stick. Call EVERY frame on the
+   * gamepad path (also with a zero stick) so the eased velocity can settle.
+   *
+   * stick (already radially deadzoned) → response curve (GAMEPAD_LOOK.curve)
+   * → target angular velocity (yaw / pitch max rates, hold-to-boost)
+   * → exponential easing (GAMEPAD_LOOK.smoothing, frame-rate independent).
    */
   public updatePlayerCameraFromGamepad(
-    deltaX: number,
-    deltaY: number,
+    stickX: number,
+    stickY: number,
     deltaTime: number,
   ): void {
+    const cfg = GAMEPAD_LOOK
+    const dt = Math.min(0.1, Math.max(0, deltaTime))
+    if (dt === 0) return
+
+    const mag = Math.min(1, Math.hypot(stickX, stickY))
+    const shaped = mag > 0 ? Math.pow(mag, cfg.curve) / mag : 0 // scale applied to (x, y)
+
+    // Hold near full tilt → ramp up to the boost (fast 180° turns stay possible).
+    this.gpFullTiltTime = mag > 0.92 ? this.gpFullTiltTime + dt : 0
+    const ramp = Math.min(1, Math.max(0, (this.gpFullTiltTime - cfg.boostAfter) / 0.35))
+    const boost = 1 + (cfg.boost - 1) * ramp
+
+    const targetX = stickX * shaped * cfg.yawSpeed * boost
+    const targetY = stickY * shaped * cfg.pitchSpeed * (cfg.invertY ? -1 : 1)
+    const k = cfg.smoothing > 0 ? 1 - Math.exp(-dt / cfg.smoothing) : 1
+    this.gpLookVel.x += (targetX - this.gpLookVel.x) * k
+    this.gpLookVel.y += (targetY - this.gpLookVel.y) * k
+    if (mag === 0 && this.gpLookVel.lengthSq() < 1e-5) { this.gpLookVel.set(0, 0); return }
+
     if (this.currentMode === 'freeview') {
-      const rotateSpeed = 0.08
       const offset = new THREE.Vector3()
       offset.copy(this.freeViewCamera.position).sub(this.orbitControls.target)
       const spherical = new THREE.Spherical()
       spherical.setFromVector3(offset)
 
-      spherical.theta -= deltaX * rotateSpeed * deltaTime * 60
-      spherical.phi -= deltaY * rotateSpeed * deltaTime * 60
+      spherical.theta -= this.gpLookVel.x * dt
+      spherical.phi -= this.gpLookVel.y * dt
       spherical.phi = Math.max(
         this.orbitControls.minPolarAngle,
         Math.min(this.orbitControls.maxPolarAngle, spherical.phi),
@@ -832,13 +859,14 @@ export class CameraManager {
         this.orbitCameraOffset.copy(offset)
       }
     } else if (this.currentMode === 'thirdperson') {
-      const gamepadSensitivity = this.config.thirdPerson.sensitivity * 100
-      this.tpYaw -= deltaX * gamepadSensitivity * deltaTime * 60
-      this.tpPitch += deltaY * gamepadSensitivity * deltaTime * 60
-      this.tpPitch = Math.max(
-        this.config.thirdPerson.pitchMin,
-        Math.min(this.config.thirdPerson.pitchMax, this.tpPitch),
-      )
+      this.tpYaw -= this.gpLookVel.x * dt
+      const pitch = this.tpPitch + this.gpLookVel.y * dt
+      const { pitchMin, pitchMax } = this.config.thirdPerson
+      this.tpPitch = Math.max(pitchMin, Math.min(pitchMax, pitch))
+      // Don't keep pushing into the pitch limit (no sticky clamp on reversal).
+      if (this.tpPitch !== pitch) this.gpLookVel.y = 0
+    } else {
+      this.gpLookVel.set(0, 0)
     }
   }
 

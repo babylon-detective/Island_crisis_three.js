@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { NPCSystem, NPCInstance, NPCClass, isFriendlyClass } from './NPCSystem'
+import { SWIM_RULES } from './WaterSystem'
 import { CollisionSystem } from './CollisionSystem'
 import { CharacterAnimationSystem } from './CharacterAnimationSystem'
 import { logger, LogModule } from './Logger'
@@ -409,7 +410,7 @@ export class NPCAISystem {
       return
     }
     dir.normalize()
-    npc.velocity.copy(dir).multiplyScalar(this.cfg.walkSpeed)
+    npc.velocity.copy(dir).multiplyScalar(this.cfg.walkSpeed * (npc.animParams.isSwimming ? SWIM_RULES.npcSpeedScale : 1))
     npc.position.x += npc.velocity.x * dt
     npc.position.z += npc.velocity.z * dt
     const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z, npc.position.y + NPC_STEP_PROBE)
@@ -448,7 +449,7 @@ export class NPCAISystem {
       return
     }
     dir.normalize()
-    npc.velocity.copy(dir).multiplyScalar(this.cfg.walkSpeed)
+    npc.velocity.copy(dir).multiplyScalar(this.cfg.walkSpeed * (npc.animParams.isSwimming ? SWIM_RULES.npcSpeedScale : 1))
     npc.position.x += npc.velocity.x * dt
     npc.position.z += npc.velocity.z * dt
     const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z, npc.position.y + NPC_STEP_PROBE)
@@ -679,7 +680,12 @@ export class NPCAISystem {
 
   getInteractableNPCs(range = 4): NPCInstance[] {
     return this.npcSystem.getNPCsInRadius(this.playerPos, range)
-      .filter(n => { const ai = this.states.get(n.id); return ai && ai.behaviour !== 'flee' })
+      .filter(n => {
+        const ai = this.states.get(n.id)
+        // Stationary talk-only friendly NPCs (the save Keeper) have no AI state.
+        if (!ai) return isFriendlyClass(n.npcClass) && !this.npcSystem.isDefeated(n.id)
+        return ai.behaviour !== 'flee'
+      })
   }
 
   getHostileNPCs(range = 4): NPCInstance[] {

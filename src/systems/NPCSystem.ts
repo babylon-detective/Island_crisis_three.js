@@ -5,6 +5,7 @@ import { CharacterAnimationSystem } from './CharacterAnimationSystem'
 import { AnimationStateMachine, createNPCStateMachineConfig, AnimStateParams } from './AnimationStateMachine'
 import { SHADERS } from '../shaderImports'
 import { logger, LogModule } from './Logger'
+import { SWIM_RULES, type WaterSystem } from './WaterSystem'
 
 /** Ground snap probes from feet + one step, so NPCs never pop onto roofs or canopies above them. */
 const NPC_STEP_PROBE = 0.7
@@ -243,7 +244,7 @@ export class NPCSystem {
         { id: config.id, model, animationSetId: 'quaternius-universal', defaultCrossfadeDuration: 0.3 },
         false, // don't preload all 45 clips
       )
-      await this.charAnimSystem.loadSpecificClips(config.id, ['idle', 'walk', 'talking', 'death', ...preloadClips])
+      await this.charAnimSystem.loadSpecificClips(config.id, ['idle', 'walk', 'talking', 'death', 'swim', 'swim_idle', ...preloadClips])
       this.charAnimSystem.play(config.id, 'idle')
 
       const fsm = new AnimationStateMachine(this.charAnimSystem)
@@ -294,21 +295,79 @@ export class NPCSystem {
   // UPDATE — same ground-snap approach as PlayerController
   // --------------------------------------------------------------------------
 
+  // --------------------------------------------------------------------------
+  // WATER — NPCs float and swim by the same rules as the player (SWIM_RULES)
+  // --------------------------------------------------------------------------
+
+  private water: WaterSystem | null = null
+  private swim = new Map<string, { swimming: boolean; clock: number; y: number }>()
+
+  setWaterSystem(water: WaterSystem): void { this.water = water }
+
+  isSwimming(id: string): boolean { return this.swim.get(id)?.swimming ?? false }
+
+  /**
+   * Enter / leave the swimming state with the player's hysteresis (depth of
+   * mean surface over the seabed) and, while swimming, float the feet at
+   * surface + bob − floatDepth. Returns true while swimming. The AI snaps to the
+   * implicit ocean floor when it moves an NPC; the stored swim height wins.
+   */
+  private updateWater(npc: NPCInstance, dt: number): boolean {
+    if (!this.water) return false
+    let st = this.swim.get(npc.id)
+    // Idle NPCs on land can't wade into water — skip the probes (cheap for ~50 NPCs).
+    if (!st?.swimming && npc.animParams.speed <= 0.1) return false
+    const { x, z } = npc.position
+    const w = this.water.sample(x, z)
+    if (!w) {
+      if (st?.swimming) this.leaveWater(npc, st)
+      return false
+    }
+    if (!st) { st = { swimming: false, clock: Math.random() * 10, y: npc.position.y }; this.swim.set(npc.id, st) }
+    const seabed = this.collisionSystem.getSeabedHeight(x, z, Math.max(npc.position.y, w.meanY) + 2)
+    const depth = w.meanY - seabed
+    if (st.swimming) {
+      if (depth < SWIM_RULES.exitDepth) { this.leaveWater(npc, st); return false }
+    } else if (depth > SWIM_RULES.enterDepth && npc.position.y < w.meanY + 0.3) {
+      st.swimming = true
+      st.y = npc.position.y
+    } else {
+      return false
+    }
+    st.clock += dt
+    const moving = npc.animParams.speed > 0.4
+    const bob = moving ? 0 : this.water.bobOffset(st.clock)
+    const target = w.surfaceY + bob - SWIM_RULES.floatDepth
+    st.y += (target - st.y) * (1 - Math.exp(-6 * dt))
+    npc.position.y = st.y
+    return true
+  }
+
+  private leaveWater(npc: NPCInstance, st: { swimming: boolean }): void {
+    st.swimming = false
+    const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z, npc.position.y + 2)
+    if (gH > -Infinity) npc.position.y = gH
+  }
+
   update(deltaTime: number): void {
     for (const npc of this.npcs.values()) {
+      const defeated = this.defeatedNPCs.has(npc.id)
+      const swimming = !defeated && this.updateWater(npc, deltaTime)
+      npc.animParams.isSwimming = swimming
+
       if (npc.stateMachine) {
         npc.stateMachine.setParams(npc.animParams)
         npc.stateMachine.update(deltaTime)
       }
 
-      if (this.defeatedNPCs.has(npc.id)) {
+      if (defeated) {
         npc.model.position.copy(npc.position)
         npc.model.rotation.y = npc.rotation
         continue
       }
 
-      // Ground snap only while moving (same getGroundHeight as player)
-      if (npc.animParams.speed > 0.1) {
+      // Ground snap only while moving on land (same getGroundHeight as player)
+      if (!swimming && npc.animParams.speed > 0.1) {
         const gH = this.collisionSystem.getGroundHeight(npc.position.x, npc.position.z, npc.position.y + NPC_STEP_PROBE)
         if (gH > -Infinity) npc.position.y = gH
       }

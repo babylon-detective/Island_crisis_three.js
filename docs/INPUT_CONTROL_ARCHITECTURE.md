@@ -213,6 +213,23 @@ Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
 | Dialogue | ▲ ▼ choice · ◀ ▶ cluster NPC · `A` confirm |
 | Battle | ◀ ▶ action → `A` (ITM/ABL open a ring) → ◀ ▶ target → `A` · `B` back one layer |
 
+**Left-stick movement** (`GAMEPAD_MOVE` in `src/systems/GamepadLook.ts`):
+- **Deadzone:** a radial, rescaled deadzone, inner 0.18 and outer 0.9, so a real stick reaches full tilt even on diagonals.
+- **Direction:** fully 360°, with no per-axis gates.
+- **Speed:** from **half tilt** upward the player moves **exactly as fast as the D-pad**; below that the speed ramps from 45 % for careful positioning.
+- **Tuning:** Debug editor › Camera › **🎮 Gamepad move**. The values are persisted in `island-crisis.gamepadMove_v1`.
+
+**Right-stick camera feel** (`src/systems/GamepadLook.ts`):
+
+1. **Deadzone:** `InputSystem` applies a **radial deadzone that rescales** the output: inner 0.15, outer 0.95 for the right stick, and 0.2 for the left stick. Output starts at 0 just past the deadzone, so there is no jump, and diagonals behave like straight directions.
+2. **Response curve:** `CameraManager.updatePlayerCameraFromGamepad` applies `|stick|^2.2`, so small tilts aim finely and full tilt turns fast.
+3. **Turn rates:** the curved stick sets a target angular velocity, up to **3.0 rad/s yaw (~170°/s)** and **1.8 rad/s pitch**. Before this change both axes turned at about 1030°/s.
+4. **Boost:** holding near full tilt for 0.45 s ramps the speed up to ×1.6.
+5. **Easing:** the real velocity eases toward the target with a 0.09 s time constant. It's frame-rate independent, starts and stops smoothly, and doesn't drift. Pitch stops cleanly at its limits.
+6. **Called every frame:** `PlayerController` calls the update on every frame of the gamepad path, so the velocity can settle back to zero.
+
+Tune it live in the debug editor (F2): **Camera › 🎮 Gamepad look** has speeds, curve, smoothing, boost, deadzones, invert Y and ↺ Defaults. The values are saved in localStorage (`island-crisis.gamepadLook_v1`). Mouse, trackpad and touch look are unaffected.
+
 `GamepadPlayerInput` provides:
 
 - Edge-triggered fields: `confirmPressed`, `fightPressed`, `quickMenuPressed`,

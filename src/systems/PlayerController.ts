@@ -1,3 +1,4 @@
+import { moveSpeedScale } from './GamepadLook'
 import * as THREE from 'three'
 import { CollisionSystem, CollisionVolume, CollidableObject } from './CollisionSystem'
 import { CameraManager } from './CameraManager'
@@ -11,7 +12,7 @@ import type { NPCSystem } from './NPCSystem'
 import type { ObjectManager } from './ObjectManager'
 import type { ClimbSystem } from './ClimbSystem'
 import type { SoundSystem } from './SoundSystem'
-import type { WaterSystem } from './WaterSystem'
+import { SWIM_RULES, type WaterSystem } from './WaterSystem'
 
 // ============================================================================
 // PLAYER CONFIGURATION
@@ -260,9 +261,9 @@ export class PlayerController {
       airResistance: 0.95,
       swimSpeed: 2.4,
       swimFastSpeed: 4.0,
-      swimEnterDepth: 1.3,
-      swimExitDepth: 1.0,
-      swimFloatDepth: 1.35,
+      swimEnterDepth: SWIM_RULES.enterDepth,
+      swimExitDepth: SWIM_RULES.exitDepth,
+      swimFloatDepth: SWIM_RULES.floatDepth,
       buoyancy: 6.0,
       maxWalkableSlope: 1.2,
       maxStepHeight: 0.7,
@@ -564,8 +565,8 @@ export class PlayerController {
     this.input.attack = keyAttack || this.gamepadInput.action || this.virtualAttackPressed
     this.input.run = keyRun || this.gamepadInput.run || touchRun
     
-    // Store analog values for smooth movement (gamepad only).
-    if (this.gamepadInput.movement.length() > 0.1) {
+    // Store analog values for smooth movement (gamepad only; already radially deadzoned).
+    if (this.gamepadInput.movement.lengthSq() > 1e-6) {
       this.input.analogMovement = this.gamepadInput.movement.clone()
     } else {
       this.input.analogMovement = new THREE.Vector2()
@@ -1139,7 +1140,7 @@ export class PlayerController {
     const moveDirection = new THREE.Vector3()
     
     // Check if we have analog gamepad input
-    const hasAnalogInput = this.input.analogMovement && this.input.analogMovement.length() > 0.1
+    const hasAnalogInput = !!this.input.analogMovement && this.input.analogMovement.lengthSq() > 1e-6
     const hasDigitalInput = this.input.forward || this.input.backward || this.input.left || this.input.right
     const hasManualMovementInput = hasAnalogInput || hasDigitalInput
 
@@ -1168,17 +1169,11 @@ export class PlayerController {
       const analogX = this.input.analogMovement!.x
       const analogY = this.input.analogMovement!.y
       
-      // Forward/backward based on analog Y
-      if (Math.abs(analogY) > 0.1) {
-        const forwardDir = cameraDirection.clone().setY(0).normalize()
-        moveDirection.add(forwardDir.multiplyScalar(analogY))
-      }
-      
-      // Left/right based on analog X
-      if (Math.abs(analogX) > 0.1) {
-        const rightDir = cameraDirection.clone().setY(0).cross(new THREE.Vector3(0, 1, 0)).normalize()
-        moveDirection.add(rightDir.multiplyScalar(analogX))
-      }
+      // Full 360° direction from the stick — no per-axis gates (the radial
+      // deadzone in InputSystem already removes noise), so diagonals are smooth.
+      const forwardDir = cameraDirection.clone().setY(0).normalize()
+      const rightDir = forwardDir.clone().cross(new THREE.Vector3(0, 1, 0)).normalize()
+      moveDirection.addScaledVector(forwardDir, analogY).addScaledVector(rightDir, analogX)
     } else {
       // Use digital keyboard/button input
       if (this.input.forward) {
@@ -1221,7 +1216,9 @@ export class PlayerController {
     // Apply movement
     if (moveDirection.length() > 0) {
       // For analog input, preserve the magnitude for variable speed
-      const inputMagnitude = hasAnalogInput ? Math.min(this.input.analogMovement!.length(), 1.0) : 1.0
+      // Stick tilt past GAMEPAD_MOVE.fullSpeedAt moves exactly as fast as the D-pad;
+      // a light touch still creeps for careful positioning.
+      const inputMagnitude = hasAnalogInput ? moveSpeedScale(Math.min(this.input.analogMovement!.length(), 1.0)) : 1.0
       
       // Normalize direction but preserve analog magnitude
       moveDirection.normalize()
@@ -1780,17 +1777,10 @@ export class PlayerController {
       this.touchState.lastLookDelta.set(0, 0)
       if (this.input.analogCamera) this.input.analogCamera.set(0, 0)
     } else {
-      // Gamepad path: analog stick is a continuous rate, needs deltaTime scaling
-      if (this.input.analogCamera) {
-        const cameraX = this.input.analogCamera.x
-        const cameraY = this.input.analogCamera.y
-        const deadzone = 0.05
-        const adjustedX = Math.abs(cameraX) > deadzone ? cameraX : 0
-        const adjustedY = Math.abs(cameraY) > deadzone ? cameraY : 0
-        if (adjustedX !== 0 || adjustedY !== 0) {
-          this.cameraManager.updatePlayerCameraFromGamepad(adjustedX, adjustedY, deltaTime)
-        }
-      }
+      // Gamepad path: the stick is a rate (already radially deadzoned in InputSystem).
+      // Called every frame so the eased look velocity settles (GamepadLook).
+      const cam = this.input.analogCamera
+      this.cameraManager.updatePlayerCameraFromGamepad(cam?.x ?? 0, cam?.y ?? 0, deltaTime)
 
       // Touch inertia: continue rotating after finger lifts with exponential decay
       if (this.touchCameraVelocity.lengthSq() > 0.25) {

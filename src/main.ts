@@ -1391,6 +1391,8 @@ class IntegratedThreeJSApp {
   private async initNPCSystem(): Promise<void> {
     try {
       this.npcSystem = new NPCSystem(this.scene, this.collisionSystem, this.characterAnimationSystem)
+      // NPCs float and swim in deep water by the player's rules
+      this.npcSystem.setWaterSystem(this.waterSystem)
       await this.npcSystem.initialize()
       await this.npcSystem.spawnCrowd(10, 40)
 

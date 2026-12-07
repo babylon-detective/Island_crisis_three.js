@@ -428,9 +428,14 @@ export function createNPCStateMachineConfig(
       { name: 'walk', clipName: 'walk' },
       { name: 'run', clipName: 'run' },
       { name: 'death', clipName: 'death' },
+      { name: 'swim', clipName: 'swim' },
+      { name: 'swim_idle', clipName: 'swim_idle' },
     ],
     transitions: [
       { from: '*', to: 'death', condition: () => p().isDead, priority: 100 },
+      // Deep water — same rules as the player (NPCSystem sets isSwimming).
+      { from: '*', to: 'swim',      condition: () => !!p().isSwimming && p().speed > 0.4, priority: 30 },
+      { from: '*', to: 'swim_idle', condition: () => !!p().isSwimming && p().speed <= 0.4, priority: 29 },
       // Only party followers move fast enough to run (they keep pace with the player).
       { from: '*', to: 'run',   condition: () => p().speed > 3.2, priority: 20 },
       { from: '*', to: 'walk',  condition: () => p().speed > 0.5 && p().speed <= 3.2, priority: 10 },

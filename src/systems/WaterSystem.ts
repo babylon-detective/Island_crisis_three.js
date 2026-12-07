@@ -123,5 +123,20 @@ export class WaterSystem {
   }
 }
 
+/**
+ * Swim rules shared by the player (PlayerController) and NPCs (NPCSystem), so
+ * everyone floats and swims the same way.
+ */
+export const SWIM_RULES = {
+  /** Water depth (mean surface − seabed) needed to start swimming. */
+  enterDepth: 1.3,
+  /** Depth below which a swimmer stands up again (hysteresis). */
+  exitDepth: 1.0,
+  /** How far the feet hang below the animated surface while floating. */
+  floatDepth: 1.35,
+  /** NPC walk speed multiplier while swimming. */
+  npcSpeedScale: 0.6,
+} as const
+
 /** Matches material/mesh names that represent swimmable water in level GLBs. */
 export const WATER_NAME_PATTERN = /river|water|ocean|sea\b|lake|pond|pool/i
