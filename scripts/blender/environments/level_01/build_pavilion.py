@@ -136,7 +136,12 @@ def main():
                          ((rr - 0.02, t0), (rr + 0.05, t0), (rr + 0.05, t1), (rr - 0.02, t1))],
                         eave + 2.95, eave + 3.02, "Neon_Cyan")
 
+    # lantern hanging under the dome ceiling (no collider) + its runtime light anchor
+    glow = isl.lantern(trim, cx, cy, eave, drop=max(1.4, eave - floor_z - 5.0), size=0.4)
+
     col = bpy.data.collections["Building"]
+    isl.clear_light_anchors("pavilion")
+    isl.light_anchor("pavilion", glow, col, color="#ffb46b", intensity=1.0, light_range=10.0)
     for name, b in B.items():
         me = b.build(name)
         level.replace_object(name, me, col)

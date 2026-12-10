@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { sceneLightUniforms, CHAR_SUN_UNIFORMS } from './SceneLighting'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { CollisionSystem } from './CollisionSystem'
 import { CharacterAnimationSystem } from './CharacterAnimationSystem'
@@ -181,10 +182,14 @@ export class NPCSystem {
 
       child.material = new THREE.ShaderMaterial({
         uniforms: {
+          ...THREE.UniformsLib.lights,
+          ...sceneLightUniforms(),
+          uLightIsSun:      { value: 1.0 },
           uModelColor:      { value: modelColor },
-          uLightDir:        { value: new THREE.Vector3(0.5, 0.8, 0.3).normalize() },
-          uLightColor:      { value: new THREE.Color(1.0, 1.0, 0.95) },
-          uLightIntensity:  { value: 1.0 },
+          // Primary light = the sun, shared (main.ts updateSunPosition)
+          uLightDir:        CHAR_SUN_UNIFORMS.uLightDir,
+          uLightColor:      CHAR_SUN_UNIFORMS.uLightColor,
+          uLightIntensity:  CHAR_SUN_UNIFORMS.uLightIntensity,
           uLight2Dir:       { value: new THREE.Vector3(-0.4, 0.3, -0.6).normalize() },
           uLight2Color:     { value: new THREE.Color(0.6, 0.7, 1.0) },
           uLight2Intensity: { value: 0.0 },
@@ -202,7 +207,10 @@ export class NPCSystem {
         vertexShader: this.vertexShader,
         fragmentShader: this.fragmentShader,
         side: THREE.DoubleSide,
+        lights: true,
       })
+      child.castShadow = true
+      child.receiveShadow = true
       child.castShadow = true
       child.receiveShadow = true
     })

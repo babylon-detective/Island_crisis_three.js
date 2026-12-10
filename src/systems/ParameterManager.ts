@@ -109,12 +109,24 @@ export const DEFAULT_PARAMETER_SETS: Record<ParameterCategory, ParameterSet> = {
     version: '1.0.0',
     lastModified: Date.now(),
     parameters: [
-      { id: 'shadowMapSize', category: 'lighting', type: 'number', min: 1024, max: 8192, step: 1024, defaultValue: 4096, currentValue: 4096, description: 'Shadow map size', unit: 'pixels' },
-      { id: 'shadowRadius', category: 'lighting', type: 'number', min: 0, max: 20, step: 1, defaultValue: 10, currentValue: 10, description: 'Shadow radius', unit: 'units' },
-      { id: 'shadowBlur', category: 'lighting', type: 'number', min: 0, max: 50, step: 1, defaultValue: 25, currentValue: 25, description: 'Shadow blur', unit: 'pixels' },
-      { id: 'sunIntensity', category: 'lighting', type: 'number', min: 0, max: 3, step: 0.1, defaultValue: 1.2, currentValue: 1.2, description: 'Sun intensity' },
-      { id: 'ambientIntensity', category: 'lighting', type: 'number', min: 0, max: 1, step: 0.01, defaultValue: 0.3, currentValue: 0.3, description: 'Ambient intensity' },
-      { id: 'shadowBias', category: 'lighting', type: 'number', min: -0.01, max: 0.01, step: 0.0001, defaultValue: -0.0001, currentValue: -0.0001, description: 'Shadow bias' }
+      // Output (RetroPostProcessingSystem)
+      { id: 'exposure', category: 'lighting', type: 'number', min: 0.2, max: 3, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Exposure (before ACES)' },
+      { id: 'toneMapping', category: 'lighting', type: 'boolean', defaultValue: true, currentValue: true, description: 'ACES tone mapping + sRGB output' },
+      // Sun / ambient (main.ts)
+      { id: 'ambientStrength', category: 'lighting', type: 'number', min: 0, max: 3, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Sky / ground ambient strength' },
+      { id: 'standardLightScale', category: 'lighting', type: 'number', min: 0.5, max: 6, step: 0.05, defaultValue: Math.PI, currentValue: Math.PI, description: 'Built-in material light scale (π = physical)' },
+      { id: 'shadowExtent', category: 'lighting', type: 'number', min: 15, max: 120, step: 5, defaultValue: 45, currentValue: 45, description: 'Sun shadow area half-size around the player', unit: 'm' },
+      { id: 'shadowBias', category: 'lighting', type: 'number', min: -0.01, max: 0.01, step: 0.0001, defaultValue: -0.0005, currentValue: -0.0005, description: 'Sun shadow bias' },
+      // God rays (GodRaySystem)
+      { id: 'godRayEnabled', category: 'lighting', type: 'boolean', defaultValue: true, currentValue: true, description: 'Sun shafts' },
+      { id: 'godRayDensity', category: 'lighting', type: 'number', min: 0, max: 0.02, step: 0.0005, defaultValue: 0.0025, currentValue: 0.0025, description: 'Sun shaft density' },
+      { id: 'godRayEnclosure', category: 'lighting', type: 'number', min: 0, max: 60, step: 1, defaultValue: 20, currentValue: 20, description: 'Shaft boost in enclosed / shaded areas' },
+      { id: 'godRayMaxDistance', category: 'lighting', type: 'number', min: 10, max: 150, step: 5, defaultValue: 60, currentValue: 60, description: 'Sun shaft march distance', unit: 'm' },
+      { id: 'godRaySteps', category: 'lighting', type: 'number', min: 4, max: 32, step: 1, defaultValue: 16, currentValue: 16, description: 'Sun shaft march steps' },
+      { id: 'godRayAnisotropy', category: 'lighting', type: 'number', min: 0, max: 0.9, step: 0.05, defaultValue: 0.55, currentValue: 0.55, description: 'Sun shaft forward scattering' },
+      { id: 'godRayStrength', category: 'lighting', type: 'number', min: 0, max: 4, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Sun shaft strength' },
+      // Lanterns (LocalLightSystem)
+      { id: 'lanternStrength', category: 'lighting', type: 'number', min: 0, max: 4, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Indoor lantern strength' }
     ]
   },
 

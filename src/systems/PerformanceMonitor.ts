@@ -224,7 +224,9 @@ export type QualityTier = 'low' | 'medium' | 'high' | 'ultra'
 export interface QualitySettings {
   pixelRatio: number
   shadowMapSize: number
-  shadowMapType: number // THREE.BasicShadowMap = 0, THREE.PCFSoftShadowMap = 2
+  shadowMapType: number // THREE.BasicShadowMap = 0, PCFShadowMap = 1, PCFSoftShadowMap = 2
+  /** God-ray march steps (0 = off). */
+  godRaySteps: number
   resolutionScale: number
   fogFar: number
   shadowsCast: boolean
@@ -251,7 +253,8 @@ const QUALITY_PRESETS: Record<QualityTier, QualitySettings> = {
   low: {
     pixelRatio: 0.5,
     shadowMapSize: 512,
-    shadowMapType: 0, // BasicShadowMap
+    shadowMapType: 0,
+    godRaySteps: 0,
     resolutionScale: 0.5,
     fogFar: 80,
     shadowsCast: false,
@@ -262,8 +265,9 @@ const QUALITY_PRESETS: Record<QualityTier, QualitySettings> = {
   },
   medium: {
     pixelRatio: 0.75,
-    shadowMapSize: 512,
-    shadowMapType: 0,
+    shadowMapSize: 1024,
+    shadowMapType: 1,
+    godRaySteps: 12,
     resolutionScale: 0.625,
     fogFar: 150,
     shadowsCast: true,
@@ -275,7 +279,8 @@ const QUALITY_PRESETS: Record<QualityTier, QualitySettings> = {
   high: {
     pixelRatio: 1.0,
     shadowMapSize: 1024,
-    shadowMapType: 0,
+    shadowMapType: 1,
+    godRaySteps: 16,
     resolutionScale: 0.75,
     fogFar: 200,
     shadowsCast: true,
@@ -287,7 +292,8 @@ const QUALITY_PRESETS: Record<QualityTier, QualitySettings> = {
   ultra: {
     pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
     shadowMapSize: 2048,
-    shadowMapType: 2, // PCFSoftShadowMap
+    shadowMapType: 2,
+    godRaySteps: 20,
     resolutionScale: 1.0,
     fogFar: 300,
     shadowsCast: true,

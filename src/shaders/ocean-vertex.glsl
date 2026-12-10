@@ -1,3 +1,14 @@
+#include ./common/lighting-vertex.glsl
+
+#ifdef USE_SHADOWMAP
+  #if NUM_DIR_LIGHT_SHADOWS > 0
+    varying vec4 vDirectionalShadowCoord[NUM_DIR_LIGHT_SHADOWS];
+  #endif
+  #if NUM_SPOT_LIGHT_SHADOWS > 0
+    varying vec4 vSpotLightShadowCoord[NUM_SPOT_LIGHT_SHADOWS];
+  #endif
+#endif
+
 uniform float uTime;
 uniform float uAmplitude;
 uniform vec2 uWindDirection;
@@ -160,6 +171,16 @@ void main() {
     vec3 normal = normalize(vec3(hL - hR, 2.0 * offset, hD - hU));
     vNormal = normalMatrix * normal;
     
+    // Shadow coords on the displaced surface
+    #ifdef USE_SHADOWMAP
+      #if NUM_DIR_LIGHT_SHADOWS > 0
+        vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * modelPosition;
+      #endif
+      #if NUM_SPOT_LIGHT_SHADOWS > 0
+        vSpotLightShadowCoord[0] = spotLightMatrix[0] * modelPosition;
+      #endif
+    #endif
+
     // Transform position
     vec4 viewPosition = viewMatrix * modelPosition;
     gl_Position = projectionMatrix * viewPosition;

@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { logger, LogModule } from './Logger'
+import type { GodRaySystem } from './GodRaySystem'
 
 /**
  * Retro Post-Processing System
@@ -15,6 +16,7 @@ export class RetroPostProcessingSystem {
   private retroScene: THREE.Scene
   private orthoCamera: THREE.OrthographicCamera
   private fallbackToDirectRender: boolean = false
+  private godRays: GodRaySystem | null = null
   
   // Configuration
   private config = {
@@ -39,7 +41,12 @@ export class RetroPostProcessingSystem {
     blackFloor: 0.08,
     whiteCeiling: 0.88,
     accentThreshold: 0.22,      // Luminance gap vs. neighbourhood that counts as an accent
-    accentRadius: 3.0           // Neighbourhood radius in render-target pixels (small = thin accents)
+    accentRadius: 3.0,          // Neighbourhood radius in render-target pixels (small = thin accents)
+    // Output: the scene renders linear into the target, so tone mapping and
+    // the sRGB encode happen here (three skips both for render targets).
+    toneMapping: true,          // ACES filmic
+    exposure: 1.0,
+    outputSRGB: true
   }
   
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera) {
@@ -53,8 +60,12 @@ export class RetroPostProcessingSystem {
     this.renderTarget = new THREE.WebGLRenderTarget(width, height, {
       minFilter: THREE.NearestFilter,  // Pixelated look
       magFilter: THREE.NearestFilter,  // Pixelated look
-      format: THREE.RGBAFormat
+      format: THREE.RGBAFormat,
+      // Half float keeps highlights above 1.0 for the tone curve
+      type: THREE.HalfFloatType,
     })
+    // Scene depth for the god-ray pass
+    this.renderTarget.depthTexture = new THREE.DepthTexture(width, height)
     
     // Create retro post-processing shader
     this.retroPass = this.createRetroShader()
@@ -98,6 +109,32 @@ export class RetroPostProcessingSystem {
       uniform float uWhiteCeiling;
       uniform float uAccentThreshold;
       uniform float uAccentRadius;
+      uniform sampler2D tRays;
+      uniform float uRaysOn;
+      uniform float uToneMapping;
+      uniform float uExposure;
+      uniform float uOutputSRGB;
+
+      // ACES filmic (Narkowicz fit) and the sRGB transfer function
+      vec3 acesFilm(vec3 x) {
+        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+      }
+      vec3 linearToSRGB(vec3 c) {
+        c = max(c, 0.0);
+        return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+      }
+      // Linear scene colour -> display colour (everything below grades in display space)
+      vec3 toDisplay(vec3 c) {
+        c *= uExposure;
+        if (uToneMapping > 0.5) c = acesFilm(c);
+        if (uOutputSRGB > 0.5) c = linearToSRGB(c);
+        return clamp(c, 0.0, 1.0);
+      }
+      vec3 sceneAt(vec2 uv) {
+        vec3 c = texture2D(tDiffuse, uv).rgb;
+        if (uRaysOn > 0.5) c += texture2D(tRays, uv).rgb;
+        return toDisplay(c);
+      }
       
       varying vec2 vUv;
       
@@ -105,14 +142,14 @@ export class RetroPostProcessingSystem {
       
       float localMeanLuma(vec2 uv, vec2 r) {
         float sum = 0.0;
-        sum += dot(texture2D(tDiffuse, uv + vec2( r.x, 0.0)).rgb, LUMA);
-        sum += dot(texture2D(tDiffuse, uv + vec2(-r.x, 0.0)).rgb, LUMA);
-        sum += dot(texture2D(tDiffuse, uv + vec2(0.0,  r.y)).rgb, LUMA);
-        sum += dot(texture2D(tDiffuse, uv + vec2(0.0, -r.y)).rgb, LUMA);
-        sum += dot(texture2D(tDiffuse, uv + r * 0.7071).rgb, LUMA);
-        sum += dot(texture2D(tDiffuse, uv - r * 0.7071).rgb, LUMA);
-        sum += dot(texture2D(tDiffuse, uv + vec2(r.x, -r.y) * 0.7071).rgb, LUMA);
-        sum += dot(texture2D(tDiffuse, uv + vec2(-r.x, r.y) * 0.7071).rgb, LUMA);
+        sum += dot(sceneAt(uv + vec2( r.x, 0.0)), LUMA);
+        sum += dot(sceneAt(uv + vec2(-r.x, 0.0)), LUMA);
+        sum += dot(sceneAt(uv + vec2(0.0,  r.y)), LUMA);
+        sum += dot(sceneAt(uv + vec2(0.0, -r.y)), LUMA);
+        sum += dot(sceneAt(uv + r * 0.7071), LUMA);
+        sum += dot(sceneAt(uv - r * 0.7071), LUMA);
+        sum += dot(sceneAt(uv + vec2(r.x, -r.y) * 0.7071), LUMA);
+        sum += dot(sceneAt(uv + vec2(-r.x, r.y) * 0.7071), LUMA);
         return sum * 0.125;
       }
       
@@ -156,8 +193,8 @@ export class RetroPostProcessingSystem {
         // Pixelate the UV coordinates
         vec2 pixelatedUv = pixelate(vUv, uResolution, uPixelSize);
         
-        // Sample the texture
-        vec4 color = texture2D(tDiffuse, pixelatedUv);
+        // Sample the scene (+ sun shafts), tone-mapped and sRGB-encoded
+        vec4 color = vec4(sceneAt(pixelatedUv), 1.0);
         float srcLuma = dot(color.rgb, LUMA);
         
         // Apply contrast
@@ -214,7 +251,12 @@ export class RetroPostProcessingSystem {
         uBlackFloor: { value: this.config.blackFloor },
         uWhiteCeiling: { value: this.config.whiteCeiling },
         uAccentThreshold: { value: this.config.accentThreshold },
-        uAccentRadius: { value: this.config.accentRadius }
+        uAccentRadius: { value: this.config.accentRadius },
+        tRays: { value: null },
+        uRaysOn: { value: 0 },
+        uToneMapping: { value: 1 },
+        uExposure: { value: 1 },
+        uOutputSRGB: { value: 1 }
       },
       vertexShader,
       fragmentShader
@@ -256,6 +298,9 @@ export class RetroPostProcessingSystem {
       this.retroPass.uniforms.uWhiteCeiling.value = this.config.whiteCeiling
       this.retroPass.uniforms.uAccentThreshold.value = this.config.accentThreshold
       this.retroPass.uniforms.uAccentRadius.value = this.config.accentRadius
+      this.retroPass.uniforms.uToneMapping.value = this.config.toneMapping ? 1 : 0
+      this.retroPass.uniforms.uExposure.value = this.config.exposure
+      this.retroPass.uniforms.uOutputSRGB.value = this.config.outputSRGB ? 1 : 0
       
       const oldRenderTarget = this.renderer.getRenderTarget()
       
@@ -264,6 +309,13 @@ export class RetroPostProcessingSystem {
       this.renderer.clear()
       this.renderer.render(this.scene, currentCamera)
       
+      // Sun shafts from the scene depth + sun shadow map (¼ res)
+      const rays = this.godRays && this.renderTarget.depthTexture
+        ? this.godRays.render(this.renderer, this.renderTarget.depthTexture, this.renderTarget.width, this.renderTarget.height, currentCamera)
+        : false
+      this.retroPass.uniforms.tRays.value = rays ? this.godRays!.texture : null
+      this.retroPass.uniforms.uRaysOn.value = rays ? 1 : 0
+
       // Set the render target texture for post-processing
       this.retroPass.uniforms.tDiffuse.value = this.renderTarget.texture
       
@@ -307,6 +359,23 @@ export class RetroPostProcessingSystem {
     logger.info(LogModule.SYSTEM, `Retro post-processing reset: ${reason}`)
   }
   
+  /** Sun-shaft pass composited before tone mapping. */
+  public setGodRays(godRays: GodRaySystem | null): void {
+    this.godRays = godRays
+  }
+
+  public setExposure(exposure: number): void {
+    this.config.exposure = Math.max(0.05, exposure)
+  }
+
+  public setToneMapping(on: boolean): void {
+    this.config.toneMapping = on
+  }
+
+  public setOutputSRGB(on: boolean): void {
+    this.config.outputSRGB = on
+  }
+
   /**
    * Enable/disable retro effects
    */

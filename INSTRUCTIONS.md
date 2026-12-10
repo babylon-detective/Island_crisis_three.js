@@ -557,10 +557,18 @@ substitution in `shaderImports.ts`).
 **Lighting fragment uniforms:** `uSunDirection`, `uSunColor`, `uSunIntensity`,
 `uSpotlightPosition`, `uSpotlightDirection`, `uSpotlightColor`,
 `uSpotlightIntensity`, `uSpotlightAngle`, `uSpotlightPenumbra`,
-`uSpotlightDistance`
+`uSpotlightDistance`, plus the shared `SCENE_LIGHT_UNIFORMS` from
+`src/systems/SceneLighting.ts` (`uSkyAmbient`, `uGroundAmbient`, `uLocalLightPos[4]`,
+`uLocalLightColor[4]`). Spread them into a material with `...sceneLightUniforms()`.
 
-Supports PCF shadow sampling, configurable toon shading levels
-(`TOON_LEVELS`, `TOON_ENABLED`, `RIM_STRENGTH_MULTIPLIER`).
+Shadow sampling lives in `common/shadow-fragment.glsl` (`icShadow`: RGBA depth unpack plus
+2×2 PCF; `lighting-fragment.glsl` includes it, and the ocean includes it alone). Normals
+and positions passed to `applyLighting` are **world space**. Configurable toon shading
+levels: `TOON_LEVELS`, `TOON_ENABLED`, `RIM_STRENGTH_MULTIPLIER`.
+
+The final image is tone-mapped (ACES) and sRGB-encoded in the retro pass. Sun shafts,
+indoor lanterns and the player-following shadow frustum are covered in
+[docs/LIGHTING.md](docs/LIGHTING.md).
 
 ### Land Shader
 

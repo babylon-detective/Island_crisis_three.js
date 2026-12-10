@@ -223,49 +223,24 @@ export class ParameterIntegration {
   }
 
   private updateLightingParameter(parameterId: string, value: any): void {
-    if (!this.systems.lightingSystem) {
-      // Lighting system is optional, silently skip if not available
-      return
-    }
-
+    const L = this.systems.lightingSystem
+    if (!L) return // lighting facade is optional
     try {
       switch (parameterId) {
-        case 'shadowMapSize':
-          // Update shadow map size if method exists
-          if (this.systems.lightingSystem.setShadowMapSize) {
-            this.systems.lightingSystem.setShadowMapSize(value)
-          }
-          break
-        case 'shadowRadius':
-          // Update shadow radius if method exists
-          if (this.systems.lightingSystem.setShadowRadius) {
-            this.systems.lightingSystem.setShadowRadius(value)
-          }
-          break
-        case 'shadowBlur':
-          // Update shadow blur if method exists
-          if (this.systems.lightingSystem.setShadowBlur) {
-            this.systems.lightingSystem.setShadowBlur(value)
-          }
-          break
-        case 'sunIntensity':
-          // Update sun intensity if method exists
-          if (this.systems.lightingSystem.setSunIntensity) {
-            this.systems.lightingSystem.setSunIntensity(value)
-          }
-          break
-        case 'ambientIntensity':
-          // Update ambient intensity if method exists
-          if (this.systems.lightingSystem.setAmbientIntensity) {
-            this.systems.lightingSystem.setAmbientIntensity(value)
-          }
-          break
-        case 'shadowBias':
-          // Update shadow bias if method exists
-          if (this.systems.lightingSystem.setShadowBias) {
-            this.systems.lightingSystem.setShadowBias(value)
-          }
-          break
+        case 'exposure': L.setExposure?.(value); break
+        case 'toneMapping': L.setToneMapping?.(!!value); break
+        case 'ambientStrength': L.setAmbientStrength?.(value); break
+        case 'standardLightScale': L.setStandardLightScale?.(value); break
+        case 'shadowExtent': L.setShadowExtent?.(value); break
+        case 'shadowBias': L.setShadowBias?.(value); break
+        case 'godRayEnabled': L.setGodRayEnabled?.(!!value); break
+        case 'godRayDensity': L.setGodRay?.('density', value); break
+        case 'godRayEnclosure': L.setGodRay?.('enclosureBoost', value); break
+        case 'godRayMaxDistance': L.setGodRay?.('maxDistance', value); break
+        case 'godRaySteps': L.setGodRay?.('steps', value); break
+        case 'godRayAnisotropy': L.setGodRay?.('anisotropy', value); break
+        case 'godRayStrength': L.setGodRay?.('strength', value); break
+        case 'lanternStrength': L.setLanternStrength?.(value); break
         default:
           logger.debug(LogModule.SYSTEM, `Lighting parameter ${parameterId} not handled`)
       }

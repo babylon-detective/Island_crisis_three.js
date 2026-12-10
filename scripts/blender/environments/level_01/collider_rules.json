@@ -6,7 +6,7 @@
   "rules": [
     { "match": ["leaves*", "Handle_*", "CTRL_*", "TPL_*", "ORIG_*"], "fit": "skip" },
 
-    { "match": ["Tower_Trim", "Tower_Neon", "Pavilion_Trim", "Pavilion_Neon"], "fit": "skip" },
+    { "match": ["Tower_Trim", "Tower_Neon", "Pavilion_Trim", "Pavilion_Neon", "Tower_Lanterns"], "fit": "skip" },
 
     { "match": ["Tower_Arcade", "Tower_Shell_F*"], "kind": "wall", "fit": "islands_box", "rotate_search": false,
       "tags": ["climbable"] },

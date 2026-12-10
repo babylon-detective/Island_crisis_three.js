@@ -14,6 +14,13 @@ uniform float uSpotlightAngle;
 uniform float uSpotlightPenumbra;
 uniform float uSpotlightDistance;
 
+// Sky / ground ambient (hemisphere) and pooled local lights (LocalLightSystem).
+// Shared by reference from SceneLighting.ts (SCENE_LIGHT_UNIFORMS).
+uniform vec3 uSkyAmbient;
+uniform vec3 uGroundAmbient;
+uniform vec4 uLocalLightPos[4];    // xyz = world position, w = range (0 = off)
+uniform vec4 uLocalLightColor[4];  // rgb = colour * intensity
+
 // Toon/cel shading controls (optional, defaults provided)
 #ifndef TOON_LEVELS
   #define TOON_LEVELS 3.0  // Number of distinct lighting bands
@@ -25,73 +32,7 @@ uniform float uSpotlightDistance;
   #define RIM_STRENGTH_MULTIPLIER 1.0  // Increase for more pronounced edges
 #endif
 
-// Shadow map uniforms (injected by Three.js when receiveShadow=true)
-#ifdef USE_SHADOWMAP
-  #if NUM_DIR_LIGHT_SHADOWS > 0
-    uniform sampler2D directionalShadowMap[NUM_DIR_LIGHT_SHADOWS];
-  #endif
-  #if NUM_SPOT_LIGHT_SHADOWS > 0
-    uniform sampler2D spotShadowMap[NUM_SPOT_LIGHT_SHADOWS];
-  #endif
-#endif
-
-// === SHADOW FUNCTIONS ===
-
-// Shadow map sampling with PCF (Percentage Closer Filtering) for soft shadows
-float getShadow(sampler2D shadowMap, vec4 shadowCoord) {
-  // Perspective divide to get NDC coordinates
-  vec3 projCoords = shadowCoord.xyz / shadowCoord.w;
-  
-  // Transform to [0,1] range
-  projCoords = projCoords * 0.5 + 0.5;
-  
-  // Outside shadow map bounds - no shadow
-  if (projCoords.z > 1.0 || projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0) {
-    return 1.0;
-  }
-  
-  // Get current depth
-  float currentDepth = projCoords.z;
-  
-  // PCF (Percentage Closer Filtering) for soft shadows
-  float shadow = 0.0;
-  vec2 texelSize = 1.0 / vec2(2048.0); // Shadow map resolution
-  float bias = 0.005; // Reduce shadow acne
-  
-  // 3x3 PCF sampling
-  for(int x = -1; x <= 1; x++) {
-    for(int y = -1; y <= 1; y++) {
-      float pcfDepth = texture2D(shadowMap, projCoords.xy + vec2(x, y) * texelSize).r;
-      shadow += currentDepth - bias > pcfDepth ? 0.0 : 1.0;
-    }
-  }
-  shadow /= 9.0;
-  
-  return shadow;
-}
-
-// Calculate shadows from all light sources.
-// Reads directly from the varyings declared by the including shader.
-// Caller must declare the vDirectionalShadowCoord / vSpotLightShadowCoord
-// varyings with proper #if guards BEFORE #including this file.
-float calculateShadows() {
-  float shadow = 1.0; // Default: no shadow (full light)
-  
-  #ifdef USE_SHADOWMAP
-    // Sample directional light shadows (sun)
-    #if NUM_DIR_LIGHT_SHADOWS > 0
-      shadow = getShadow(directionalShadowMap[0], vDirectionalShadowCoord[0]);
-    #endif
-    
-    // Sample spotlight shadows
-    #if NUM_SPOT_LIGHT_SHADOWS > 0
-      float spotShadow = getShadow(spotShadowMap[0], vSpotLightShadowCoord[0]);
-      shadow = min(shadow, spotShadow); // Take darkest shadow
-    #endif
-  #endif
-  
-  return shadow;
-}
+#include ./shadow-fragment.glsl
 
 // === TOON/CEL SHADING ===
 
@@ -101,6 +42,27 @@ float quantizeLighting(float lighting, float levels) {
 }
 
 // === LIGHTING FUNCTIONS ===
+
+// Hemisphere ambient: sky from above, warm bounce from below
+vec3 icHemiAmbient(vec3 n) {
+  return mix(uGroundAmbient, uSkyAmbient, n.y * 0.5 + 0.5);
+}
+
+// Up to 4 shadowless point lights (indoor lanterns), smooth windowed falloff
+vec3 icLocalLights(vec3 worldPosition, vec3 n) {
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    vec4 lp = uLocalLightPos[i];
+    if (lp.w <= 0.0) continue;
+    vec3 d = lp.xyz - worldPosition;
+    float dist = length(d);
+    float win = clamp(1.0 - pow(dist / lp.w, 4.0), 0.0, 1.0);
+    float att = win * win / (dist * dist + 1.0);
+    float ndl = max(dot(n, d / max(dist, 1e-4)), 0.0) * 0.8 + 0.2; // soft wrap
+    sum += uLocalLightColor[i].rgb * att * ndl;
+  }
+  return sum;
+}
 
 // Calculate spotlight contribution
 float calculateSpotlight(vec3 worldPosition, vec3 normal) {
@@ -162,40 +124,32 @@ vec3 applyLighting(
   vec3 lightDirection = normalize(uSunDirection);
   float sunDot = max(dot(normal, lightDirection), 0.0);
   
-  // Calculate ambient based on sun elevation (day/night cycle)
   float sunElevation = lightDirection.y;
-  float ambientLevel = mix(0.05, 0.3, max(0.0, sunElevation));
-  
-  // Apply shadow to sun lighting (preserve ambient)
+
+  // Apply shadow to sun lighting
   float sunLighting = sunDot * 0.8 * shadow;
-  float lightIntensity = sunLighting + ambientLevel;
-    // Apply toon shading quantization if enabled
   #if TOON_ENABLED > 0
-    lightIntensity = quantizeLighting(lightIntensity, TOON_LEVELS);
+    sunLighting = quantizeLighting(sunLighting, TOON_LEVELS);
   #endif
-    // === SPOTLIGHT LIGHTING ===
+
+  // === SPOTLIGHT LIGHTING ===
   float spotlightContribution = calculateSpotlight(worldPosition, normal);
-  
-  // Apply spotlight shadow if available
   #ifdef USE_SHADOWMAP
     #if NUM_SPOT_LIGHT_SHADOWS > 0
       spotlightContribution *= shadow;
     #endif
   #endif
-  
-  // Add spotlight to light intensity
-  lightIntensity += spotlightContribution * 0.8;
-  
+
   // === COLOR AND LIGHTING ===
   // Light color changes from night (blue) to day (sun color)
   vec3 lightColor = mix(vec3(0.2, 0.3, 0.6), uSunColor, max(0.0, sunElevation) * uSunIntensity);
-  
-  // Add spotlight color contribution
   lightColor = mix(lightColor, uSpotlightColor, spotlightContribution * 0.5);
-  
-  // Apply lighting to base color
-  vec3 finalColor = baseColor * lightIntensity * lightColor;
-  
+
+  vec3 direct = lightColor * (sunLighting + spotlightContribution * 0.8);
+  vec3 ambient = icHemiAmbient(normal);
+  vec3 local = icLocalLights(worldPosition, normal);
+  vec3 finalColor = baseColor * (direct + ambient + local);
+
   // === RIM LIGHTING ===
   float rim = calculateRimLighting(viewPosition, normal);
   

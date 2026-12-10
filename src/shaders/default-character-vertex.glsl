@@ -1,8 +1,20 @@
 // ============================================================================
 // Character Vertex Shader — lightweight cel-shaded characters
-// Standalone: does NOT depend on the common lighting system.
+// Uses the common shadow-coordinate uniforms (lighting-vertex chunk) so
+// characters receive sun / spotlight shadows.
 // Supports skeletal animation (skinning) for SkinnedMesh objects.
 // ============================================================================
+
+#include ./common/lighting-vertex.glsl
+
+#ifdef USE_SHADOWMAP
+  #if NUM_DIR_LIGHT_SHADOWS > 0
+    varying vec4 vDirectionalShadowCoord[NUM_DIR_LIGHT_SHADOWS];
+  #endif
+  #if NUM_SPOT_LIGHT_SHADOWS > 0
+    varying vec4 vSpotLightShadowCoord[NUM_SPOT_LIGHT_SHADOWS];
+  #endif
+#endif
 
 // ---------- Skinning declarations ------------------------------------------
 // Three.js adds #define USE_SKINNING and declares skinIndex/skinWeight
@@ -63,10 +75,22 @@ void main() {
     objectNormal = ( skinMatrix * vec4( objectNormal, 0.0 ) ).xyz;
   #endif
 
-  vNormal = normalize( normalMatrix * objectNormal );
+  // World-space normal (lights are world-space)
+  vNormal = normalize( mat3( modelMatrix ) * objectNormal );
 
   vec4 worldPos  = modelMatrix * vec4( transformed, 1.0 );
   vWorldPosition = worldPos.xyz;
+
+  // Shadow coords, offset along the normal to avoid self-shadow acne
+  #ifdef USE_SHADOWMAP
+    vec4 shadowWorldPos = worldPos + vec4( vNormal * 0.04, 0.0 );
+    #if NUM_DIR_LIGHT_SHADOWS > 0
+      vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * shadowWorldPos;
+    #endif
+    #if NUM_SPOT_LIGHT_SHADOWS > 0
+      vSpotLightShadowCoord[0] = spotLightMatrix[0] * shadowWorldPos;
+    #endif
+  #endif
 
   vec4 mvPos     = modelViewMatrix * vec4( transformed, 1.0 );
   vViewPosition  = -mvPos.xyz;          // camera-space position (toward camera)

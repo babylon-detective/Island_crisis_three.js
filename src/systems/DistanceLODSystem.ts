@@ -91,6 +91,8 @@ export class DistanceLODSystem {
       // Preserve the original material reference (could be single or array)
       const mat = child.material
       originalMaterials.set(child, mat)
+      // Remember whether it casts, so the FULL tier restores it instead of forcing it on
+      child.userData.lodCastShadow = child.castShadow
 
       // Derive silhouette colour from the original material's dominant colour
       const singleMat = Array.isArray(mat) ? mat[0] : mat
@@ -201,7 +203,7 @@ export class DistanceLODSystem {
         entry.object.visible = true
         for (const [mesh, mat] of entry.originalMaterials) {
           mesh.material = mat
-          mesh.castShadow = true
+          mesh.castShadow = mesh.userData.lodCastShadow ?? true
         }
         break
 

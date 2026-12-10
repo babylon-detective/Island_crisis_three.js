@@ -29,6 +29,7 @@ PALETTE = {
     "Gold": ((0.85, 0.62, 0.22), 0.3, 1.0, None),
     "Neon_Cyan": ((0.10, 0.90, 1.00), 0.5, 0.0, (0.10, 0.90, 1.00)),
     "Neon_Magenta": ((1.00, 0.15, 0.75), 0.5, 0.0, (1.00, 0.15, 0.75)),
+    "Lantern_Glow": ((1.00, 0.72, 0.42), 0.6, 0.0, (1.00, 0.70, 0.40)),
 }
 
 
@@ -286,3 +287,56 @@ class Frame:
 
     def at(self, s: float, z: float, d: float = 0.0) -> Vector:
         return self.origin + self.U * s + Vector((0, 0, z)) + self.N * d
+
+
+# ── lanterns (lit at runtime by src/systems/LocalLightSystem.ts) ────────────
+
+LIGHT_PREFIX = "LIGHT_"
+
+
+def lantern(b: "Builder", x: float, y: float, ceiling: float, drop: float = 0.8, size: float = 0.32):
+    """Hanging brass lantern into Builder `b` (use a no-collider object such as *_Trim).
+    A chain from `ceiling` down `drop` m, a hexagonal Gold cage and an emissive
+    Lantern_Glow core. Returns the glow centre (x, y, z) for the LIGHT_ anchor."""
+    top = ceiling - drop
+    b.ngon_prism(x, y, 0.025, top, ceiling, 4, "Gold")                       # chain
+    b.ngon_prism(x, y, size * 0.45, top - 0.06, top, 6, "Gold")              # cap ring
+    b.revolve([(size * 0.45, 0), (size * 0.15, 0.12), (0.0, 0.2)], x, y, top - 0.06 - 0.2, 6, "Gold")
+    body_top, body_bot = top - 0.06, top - 0.06 - size * 1.6
+    b.ngon_prism(x, y, size * 0.38, body_bot + 0.04, body_top - 0.04, 6, "Lantern_Glow")   # core
+    for k in range(6):                                                       # cage ribs
+        a = k * math.pi / 3
+        rx, ry = x + size * 0.48 * math.cos(a), y + size * 0.48 * math.sin(a)
+        b.ngon_prism(rx, ry, 0.03, body_bot, body_top, 4, "Gold")
+    b.ngon_prism(x, y, size * 0.5, body_bot - 0.05, body_bot, 6, "Gold")     # base plate
+    b.revolve([(size * 0.3, 0), (0.0, size * 0.5)], x, y, body_bot - 0.05 - size * 0.5, 6, "Gold")
+    return (x, y, (body_top + body_bot) / 2)
+
+
+def light_anchor(name: str, pos, collection, color: str = "#ffb46b", intensity: float = 1.0,
+                 light_range: float = 8.0, mode: str = "always"):
+    """Create or update the Empty LIGHT_<name> at `pos` with ic_light_* custom properties
+    (exported as glTF extras -> userData). Returns the object."""
+    full = name if name.startswith(LIGHT_PREFIX) else LIGHT_PREFIX + name
+    obj = bpy.data.objects.get(full)
+    if obj is not None and obj.type != "EMPTY":
+        raise RuntimeError(f"{full} exists and is not an Empty")
+    if obj is None:
+        obj = bpy.data.objects.new(full, None)
+        obj.empty_display_type = "SPHERE"
+        obj.empty_display_size = 0.3
+        collection.objects.link(obj)
+    obj.location = Vector(pos)
+    obj["ic_light_color"] = color
+    obj["ic_light_intensity"] = float(intensity)
+    obj["ic_light_range"] = float(light_range)
+    obj["ic_light_mode"] = mode
+    obj.hide_viewport = False
+    obj.hide_set(False)                 # use_visible export skips hidden objects
+    return obj
+
+
+def clear_light_anchors(prefix: str):
+    """Delete LIGHT_<prefix>* empties (a rebuild re-creates them)."""
+    for o in [o for o in bpy.data.objects if o.name.startswith(LIGHT_PREFIX + prefix) and o.type == "EMPTY"]:
+        bpy.data.objects.remove(o, do_unlink=True)

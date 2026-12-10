@@ -21,6 +21,8 @@ Objects (Building collection; each loose part becomes one collider):
   Tower_Stair_F0..F3    spiral stair, one object per storey; Tower_StairCore drum
   Tower_Trim            ornament (ablaq voussoirs, lattice, muqarnas, stars, turrets) — no collider
   Tower_Neon            thin emissive lines — no collider
+  Tower_Lanterns        hanging lanterns (F1-F3, roof kiosk) — no collider
+  LIGHT_tower_*         Empties with ic_light_* props: the runtime lantern lights
 Earlier generated building objects (rebuild_building.py output) are deleted; the
 originals stay in HIDDEN. Run generate_terrain.py and sync_colliders.py afterwards.
 """
@@ -131,7 +133,7 @@ def build(m):
                                 "Tower_Screens", "Tower_Slabs", "Tower_Wellrails", "Tower_Columns",
                                 "Tower_Cornice", "Tower_Parapet", "Tower_Kiosk", "Tower_Dome",
                                 "Tower_Stair_F0", "Tower_Stair_F1", "Tower_Stair_F2", "Tower_Stair_F3",
-                                "Tower_StairCore", "Tower_Trim", "Tower_Neon")}
+                                "Tower_StairCore", "Tower_Trim", "Tower_Neon", "Tower_Lanterns")}
     trim, neon = B["Tower_Trim"], B["Tower_Neon"]
     T = m["wall_t"]
     F = frames(m)
@@ -420,7 +422,19 @@ def build(m):
     trim.revolve([(0.55, 0), (0.62, 0.3), (0.5, 0.65), (0.0, 0.85)], cx, cy, apex + 0.6, 12, "Gold")
     trim.ngon_prism(cx, cy, 0.08, apex + 1.4, apex + 3.2, 6, "Gold")
 
-    return B, stair_report, dict(ground_top=ground_top, slabs=m["slabs"], wall_top=wall_top,
+    # ── lanterns: one per enclosed floor between stairwell and wall, one in the kiosk ──
+    # (alternating sides so neighbouring floors don't stack; anchors made in main())
+    lan = B["Tower_Lanterns"]
+    # storeys are ~12 m tall: long chains bring the glow ~4 m above each floor
+    floors_ceils = [(s1t, s2b), (s2t, s3b), (s3t, d_lo[2])]
+    lights = []
+    for f, (flr, ceil) in enumerate(floors_ceils):
+        side = 1 if f % 2 == 0 else -1
+        x = cx + side * (WELL + (m["x1"] - cx - WELL) * 0.45)
+        lights.append((f"tower_f{f + 1}", isl.lantern(lan, x, cy, ceil, drop=max(0.9, ceil - flr - 4.6))))
+    lights.append(("tower_kiosk", isl.lantern(lan, cx + (STAIR_R_IN + KIOSK_RI) / 2, cy, kiosk_top - 0.2, drop=1.2)))
+
+    return B, stair_report, lights, dict(ground_top=ground_top, slabs=m["slabs"], wall_top=wall_top,
                                  deck=(float(d_lo[2]), float(deck_top)), apex=apex)
 
 
@@ -445,8 +459,11 @@ def main():
     hole = bpy.data.objects.get("CTRL_Hole.001")
     if hole is not None:
         level.retire(hole)
-    B, stair_report, info = build(m)
+    B, stair_report, lights, info = build(m)
     col = bpy.data.collections["Building"]
+    isl.clear_light_anchors("tower_")
+    for lid, pos in lights:
+        isl.light_anchor(lid, pos, col, color="#ffb46b", intensity=1.0, light_range=9.0)
     lines = []
     for name, b in B.items():
         me = b.build(name)
@@ -461,6 +478,8 @@ def main():
           f"dome apex {info['apex']:.1f}")
     for line in stair_report:
         print(line)
+    for lid, pos in lights:
+        print(f"lantern LIGHT_{lid} at ({pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f})")
     for line in lines:
         print(line)
 

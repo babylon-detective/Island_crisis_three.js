@@ -71,6 +71,9 @@ import { ClimbSystem } from './systems/ClimbSystem'
 import { WaterSystem } from './systems/WaterSystem'
 import { TreeSwaySystem } from './systems/TreeSwaySystem'
 import { FootIKSystem } from './systems/FootIKSystem'
+import { GodRaySystem } from './systems/GodRaySystem'
+import { LocalLightSystem } from './systems/LocalLightSystem'
+import { sceneLightUniforms, SCENE_LIGHT_UNIFORMS, CHAR_SUN_UNIFORMS } from './systems/SceneLighting'
 import { SHADERS, ShaderPath, LIGHTING_VERTEX_CHUNK, LIGHTING_FRAGMENT_CHUNK } from './shaderImports'
 
 // TSL (Three Shader Language) - works with both WebGL and WebGPU!
@@ -173,6 +176,8 @@ class OceanLODSystem {
     this.camera = camera
     this.scene = scene
     this.oceanUniforms = {
+      // three.js light/shadow uniforms: the water receives sun shadows
+      ...THREE.UniformsLib.lights,
       uTime: { value: 0 },
       uAmplitude: { value: 0.5 },
       uWindDirection: { value: new THREE.Vector2(1, 0.5) },
@@ -220,6 +225,7 @@ class OceanLODSystem {
           vertexShader: oceanShaders.vertex,
           fragmentShader: oceanShaders.fragment,
           uniforms: this.oceanUniforms,
+          lights: true,
           transparent: true,
           side: THREE.DoubleSide,
           blending: THREE.NormalBlending,
@@ -1044,6 +1050,32 @@ class IntegratedThreeJSApp {
   private ambientLight!: THREE.AmbientLight
   private keyLight!: THREE.DirectionalLight
   private fillLight!: THREE.DirectionalLight
+  /** Sky / ground ambient for built-in materials (custom shaders use SCENE_LIGHT_UNIFORMS). */
+  private hemiLight!: THREE.HemisphereLight
+  /**
+   * Lighting tunables (docs/LIGHTING.md). standardLightScale converts the
+   * shader-scale sun intensity to three.js physical units (Lambert BRDF is 1/π).
+   */
+  private lightingConfig = {
+    standardLightScale: Math.PI,
+    ambientStrength: 1.0,
+    shadowExtent: 45,
+    shadowDistance: 120,
+  }
+  /** Indoor lanterns (LIGHT_* anchors in level_01.glb). */
+  private localLights: LocalLightSystem | null = null
+  /** Sun shafts through windows / canopy (shadow-map raymarch, ¼ res). */
+  private godRays: GodRaySystem | null = null
+  private adaptiveQualitySettings: QualitySettings | null = null
+  /** Debug toggle for the god rays (the quality tier can still turn them off). */
+  private godRayUserEnabled = true
+  /** Shader-scale sun intensity (0 at night), as pushed to the custom shaders. */
+  private sunShaderIntensity = 1
+  /** 0 by day, 1 at night (player spotlight, lanterns). */
+  private nightFactor = 0
+  private readonly _shadowRight = new THREE.Vector3()
+  private readonly _shadowUp = new THREE.Vector3()
+  private readonly _shadowTarget = new THREE.Vector3()
   
   // Initialization flag
   private isInitialized: boolean = false
@@ -1069,7 +1101,7 @@ class IntegratedThreeJSApp {
     mieDirectionalG: 0.7,
     elevation: 2,
     azimuth: 180,
-    exposure: 0.42
+    exposure: 1.0 // direct-render path only; the retro pass has its own exposure
   }
   
   // Debug system
@@ -2704,6 +2736,13 @@ class IntegratedThreeJSApp {
     progress('Creating lighting...')
     this.addLighting()
     this.createSkySystem()
+    this.localLights = new LocalLightSystem(this.scene)
+    this.godRays = new GodRaySystem({
+      light: this.keyLight,
+      direction: this.sun,
+      intensity: () => this.sunShaderIntensity,
+    })
+    this.retroPostProcessing?.setGodRays(this.godRays)
 
     progress('Building ocean...')
     await this.createOceanSystem()
@@ -2727,7 +2766,8 @@ class IntegratedThreeJSApp {
     // Collision meshes are baked into a HeightmapCollider inside loadLevelModel()
     // for O(1) ground queries instead of per-frame raycasting.
     progress('Loading level model...')
-    const { collisionMeshes, visibleMeshes, waterMeshes, colliderWorld } = await ObjectLoader.loadLevelModel()
+    const { levelRoot, collisionMeshes, visibleMeshes, waterMeshes, colliderWorld } = await ObjectLoader.loadLevelModel()
+    this.localLights?.loadFromLevel(levelRoot)
 
     // Swimmable water: the open ocean plus any River/Water/Lake meshes in the level
     this.waterSystem.register({
@@ -2823,7 +2863,7 @@ class IntegratedThreeJSApp {
       oceanSystem: this.oceanLODSystem,
       landSystem: this.landSystem,
       skySystem: this.sky,
-      lightingSystem: null, // Will be set after lighting is created
+      lightingSystem: this.createLightingFacade(), // lighting category (docs/LIGHTING.md)
       cameraManager: this.cameraManager,
       playerController: this.playerController,
       treeSwaySystem: this.treeSway,
@@ -3253,6 +3293,8 @@ class IntegratedThreeJSApp {
       this._cachedSceneLights = []
       this.scene.traverse((obj: THREE.Object3D) => {
         if (obj === this.ambientLight) return
+        // Pooled lanterns reach characters through the shader's local-light term
+        if (obj.userData?.icLocalPool) return
         if (obj instanceof THREE.DirectionalLight || obj instanceof THREE.PointLight || obj instanceof THREE.SpotLight) {
           this._cachedSceneLights!.push(obj)
         }
@@ -3276,6 +3318,7 @@ class IntegratedThreeJSApp {
       dir: THREE.Vector3
       color: THREE.Color
       influence: number
+      isSun?: boolean
     }
     const candidates: LightCandidate[] = []
 
@@ -3290,7 +3333,9 @@ class IntegratedThreeJSApp {
         candidates.push({
           dir: dir.clone(),
           color: obj.color,
-          influence: obj.intensity
+          // Character shader works in shader-scale units (three.js lights are ×π)
+          influence: obj === this.keyLight ? this.sunShaderIntensity : obj.intensity / Math.PI,
+          isSun: obj === this.keyLight,
         })
       } else if (obj instanceof THREE.PointLight) {
         const dir = this._lightScratchDir.copy(obj.position).sub(playerPos)
@@ -3337,6 +3382,7 @@ class IntegratedThreeJSApp {
       setAll('uLightDir',       c.dir)
       setAll('uLightColor',     c.color)
       setAll('uLightIntensity', c.influence)
+      setAll('uLightIsSun',     c.isSun ? 1.0 : 0.0)
     }
 
     // Secondary light (or zero-out)
@@ -3351,49 +3397,105 @@ class IntegratedThreeJSApp {
   }
 
   private addLighting(): void {
-    // Retro arcade-style lighting: key light + ambient fill
-    
-    // Ambient fill light (softer, lower intensity for retro look)
-    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.15) // Reduced for spotlight visibility
+    // Small flat floor; the hemisphere light carries the sky / bounce ambient
+    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.04 * this.lightingConfig.standardLightScale)
     this.scene.add(this.ambientLight)
 
-    // Key light (main directional light - arcade style)
-    // Positioned at angle for dramatic lighting (typical arcade setup)
-    this.keyLight = new THREE.DirectionalLight(0xffffff, 0.5) // Reduced for spotlight visibility
-    this.keyLight.position.set(30, 40, 20) // Angled key light position
+    this.hemiLight = new THREE.HemisphereLight(0x8899aa, 0x332b22, this.lightingConfig.standardLightScale)
+    this.scene.add(this.hemiLight)
+
+    // Sun. Position / target follow the player (updateShadowFollow) so the
+    // shadow map stays tight around the action: crisp shadows, and the
+    // god-ray pass reads the same map.
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 0.5)
+    this.keyLight.position.set(30, 40, 20)
     this.keyLight.castShadow = this.rendererConfig.shadows
     const keyLight = this.keyLight
-    
     if (keyLight.castShadow) {
-      // Lower resolution shadow map for retro look (harder edges)
-      keyLight.shadow.mapSize.width = 1024  // Reduced from 4096
-      keyLight.shadow.mapSize.height = 1024 // Reduced from 4096
-      keyLight.shadow.camera.near = 0.5
-      keyLight.shadow.camera.far = 500
-      
-      // Shadow camera frustum
-      const shadowCameraSize = 200
-      keyLight.shadow.camera.left = -shadowCameraSize
-      keyLight.shadow.camera.right = shadowCameraSize
-      keyLight.shadow.camera.top = shadowCameraSize
-      keyLight.shadow.camera.bottom = -shadowCameraSize
-      
-      // Hard shadows for retro look (no blur)
-      keyLight.shadow.radius = 0 // No blur for hard edges
-      keyLight.shadow.bias = -0.0001
+      keyLight.shadow.mapSize.set(1024, 1024)
+      const ext = this.lightingConfig.shadowExtent
+      keyLight.shadow.camera.left = -ext
+      keyLight.shadow.camera.right = ext
+      keyLight.shadow.camera.top = ext
+      keyLight.shadow.camera.bottom = -ext
+      keyLight.shadow.camera.near = 1
+      keyLight.shadow.camera.far = this.lightingConfig.shadowDistance + 180
+      keyLight.shadow.camera.updateProjectionMatrix()
+      keyLight.shadow.radius = 0
+      keyLight.shadow.bias = -0.0005
+      keyLight.shadow.normalBias = 0.03
     }
-    
-    keyLight.target.position.set(0, 0, 0)
     this.scene.add(keyLight)
     this.scene.add(keyLight.target)
 
-    // Subtle fill light from opposite side (arcade style)
-    this.fillLight = new THREE.DirectionalLight(0xffffff, 0.15) // Reduced for spotlight visibility
+    // Legacy fill light: kept for the debug GUI but off (the hemisphere replaces it)
+    this.fillLight = new THREE.DirectionalLight(0xffffff, 0.15)
     this.fillLight.position.set(-20, 20, -15)
-    this.fillLight.castShadow = false // Fill light doesn't cast shadows
+    this.fillLight.castShadow = false
+    this.fillLight.visible = false
     this.scene.add(this.fillLight)
-    
-    // console.log('💡 Retro arcade-style lighting initialized')
+  }
+
+  /** Setters for the ParameterManager 'lighting' category (ParameterIntegration). */
+  private createLightingFacade() {
+    return {
+      setExposure: (v: number) => this.retroPostProcessing?.setExposure(v),
+      setToneMapping: (on: boolean) => {
+        this.retroPostProcessing?.setToneMapping(on)
+        this.retroPostProcessing?.setOutputSRGB(on)
+      },
+      setAmbientStrength: (v: number) => this.setAmbientStrength(v),
+      setStandardLightScale: (v: number) => {
+        this.setStandardLightScale(v)
+        if (this.localLights) this.localLights.standardLightScale = v
+      },
+      setShadowExtent: (v: number) => this.setShadowExtent(v),
+      setShadowBias: (v: number) => { if (this.keyLight) this.keyLight.shadow.bias = v },
+      setGodRayEnabled: (on: boolean) => {
+        this.godRayUserEnabled = on
+        if (this.godRays) this.godRays.settings.enabled = on && (this.adaptiveQualitySettings?.godRaySteps ?? 1) > 0
+      },
+      setGodRay: (key: 'density' | 'enclosureBoost' | 'maxDistance' | 'steps' | 'anisotropy' | 'strength', v: number) => {
+        if (this.godRays) this.godRays.settings[key] = v
+      },
+      setLanternStrength: (v: number) => { if (this.localLights) this.localLights.strength = v },
+    }
+  }
+
+  /** Shadow extent (half-size of the sun shadow frustum, m). */
+  public setShadowExtent(ext: number): void {
+    this.lightingConfig.shadowExtent = ext
+    const cam = this.keyLight?.shadow.camera
+    if (!cam) return
+    cam.left = -ext; cam.right = ext; cam.top = ext; cam.bottom = -ext
+    cam.updateProjectionMatrix()
+  }
+
+  /**
+   * Keep the sun's shadow frustum centred on the player, snapped to whole
+   * shadow texels in light space so shadows don't shimmer while moving.
+   */
+  private updateShadowFollow(): void {
+    const kl = this.keyLight
+    const mesh = this.playerController?.getMesh()
+    if (!kl || !mesh) return
+    const dir = this.sun
+    if (dir.lengthSq() < 1e-6) return
+    const right = this._shadowRight.set(0, 1, 0).cross(dir)
+    if (right.lengthSq() < 1e-6) right.set(1, 0, 0)
+    right.normalize()
+    const up = this._shadowUp.copy(dir).cross(right).normalize()
+    const p = mesh.position
+    const texel = (2 * this.lightingConfig.shadowExtent) / Math.max(1, kl.shadow.mapSize.x)
+    const a = Math.round(p.dot(right) / texel) * texel
+    const b = Math.round(p.dot(up) / texel) * texel
+    const c = p.dot(dir)
+    const t = this._shadowTarget.copy(right).multiplyScalar(a).addScaledVector(up, b).addScaledVector(dir, c)
+    kl.target.position.copy(t)
+    kl.position.copy(t).addScaledVector(dir, this.lightingConfig.shadowDistance)
+    kl.target.updateMatrixWorld()
+    // Nothing to shadow at night: skip the shadow pass (no recompile, unlike castShadow)
+    kl.shadow.autoUpdate = this.sunShaderIntensity > 0.001
   }
 
   private createSkySystem(): void {
@@ -3432,55 +3534,49 @@ class IntegratedThreeJSApp {
       skyUniforms['sunPosition'].value.copy(this.sun)
     }
 
-    // Update directional light to match sun position for realistic lighting
-    const directionalLight = this.scene.children.find(
-      child => child instanceof THREE.DirectionalLight
-    ) as THREE.DirectionalLight
-
+    const directionalLight = this.keyLight
     if (directionalLight) {
-      directionalLight.position.copy(this.sun.clone().multiplyScalar(50))
-      directionalLight.target.position.set(0, 0, 0)
-      
-      // Adjust light intensity based on sun elevation (realistic day/night cycle)
+      // Shader-scale intensity (custom shaders); three.js lights get it × π
       const sunElevation = this.skyConfig.elevation
       const intensity = Math.max(0.0, Math.sin(THREE.MathUtils.degToRad(sunElevation)) * 1.25)
-      directionalLight.intensity = intensity
-      
+      this.sunShaderIntensity = intensity
+      directionalLight.intensity = intensity * this.lightingConfig.standardLightScale
+
       // Adjust light color based on time of day (sunset/sunrise colors)
       const sunsetColor = new THREE.Color(1, 0.4, 0.1)
       const dayColor = new THREE.Color(1, 1, 0.9)
       const nightColor = new THREE.Color(0.2, 0.3, 0.6)
-      // const t = Math.max(0, Math.sin(THREE.MathUtils.degToRad(sunElevation))) // Unused for now
-      
-      // Interpolate between night, sunset, and day colors
       let finalColor: THREE.Color
       if (sunElevation < -10) {
-        // Night time
         finalColor = nightColor.clone()
       } else if (sunElevation < 10) {
-        // Sunset/sunrise
         finalColor = new THREE.Color().lerpColors(nightColor, sunsetColor, (sunElevation + 10) / 20)
       } else {
-        // Day time
         finalColor = new THREE.Color().lerpColors(sunsetColor, dayColor, Math.min(1, (sunElevation - 10) / 30))
       }
-      
       directionalLight.color.copy(finalColor)
 
-      // Player spotlight day/night response:
-      // - Off during daytime
-      // - Gradually ramps up as sun sets / scene darkens
-      // nightFactor: 0 at bright day, 1 at night
+      // NPC characters: the sun is their primary light
+      CHAR_SUN_UNIFORMS.uLightDir.value.copy(this.sun).normalize()
+      CHAR_SUN_UNIFORMS.uLightColor.value.copy(finalColor)
+      CHAR_SUN_UNIFORMS.uLightIntensity.value = Math.max(intensity, 0.15)
+
+      // Sky / ground ambient (hemisphere) — shared by built-in and custom shaders
+      this.updateAmbient(sunElevation, finalColor)
+
+      // nightFactor: 0 at bright day, 1 at night (player spotlight, lanterns)
       const nightFactor = 1.0 - THREE.MathUtils.smoothstep(sunElevation, -2, 18)
+      this.nightFactor = nightFactor
       this.cameraManager.setPlayerSpotlightNightFactor(nightFactor)
-      
+      this.localLights?.setNightFactor(nightFactor)
+
       // Update ocean shader uniforms to match sun position, color, and intensity
       if (this.oceanLODSystem) {
         this.oceanLODSystem.setSunDirection(this.sun)
         this.oceanLODSystem.setSunColor(finalColor)
         this.oceanLODSystem.setSunIntensity(intensity)
       }
-      
+
       // Update land shader uniforms to match sun position, color, and intensity
       if (this.landSystem) {
         this.landSystem.setSunDirection(this.sun)
@@ -3488,6 +3584,44 @@ class IntegratedThreeJSApp {
         this.landSystem.setSunIntensity(intensity)
       }
     }
+  }
+
+  private readonly _ambSky = new THREE.Color()
+  private readonly _ambGround = new THREE.Color()
+
+  /**
+   * Hemisphere ambient from the time of day: blue-grey sky and warm ground
+   * bounce by day, tinted at sunset, deep blue at night. Drives the
+   * HemisphereLight (built-in materials, ×π), the custom shaders' uSkyAmbient /
+   * uGroundAmbient, and the scene fog colour (distance haze matches the sky).
+   */
+  private updateAmbient(sunElevation: number, sunColor: THREE.Color): void {
+    const day = THREE.MathUtils.smoothstep(sunElevation, -6, 20)
+    const dusk = 1 - Math.abs(THREE.MathUtils.clamp(sunElevation / 12, -1, 1)) // 1 at the horizon
+    const k = this.lightingConfig.ambientStrength
+    const sky = this._ambSky.setRGB(0.05, 0.07, 0.14).lerp(new THREE.Color(0.36, 0.42, 0.50), day)
+    sky.lerp(sunColor, 0.25 * dusk * day).multiplyScalar(k)
+    const ground = this._ambGround.setRGB(0.02, 0.02, 0.035).lerp(new THREE.Color(0.20, 0.17, 0.13), day).multiplyScalar(k)
+    SCENE_LIGHT_UNIFORMS.uSkyAmbient.value.copy(sky)
+    SCENE_LIGHT_UNIFORMS.uGroundAmbient.value.copy(ground)
+    if (this.hemiLight) {
+      this.hemiLight.color.copy(sky)
+      this.hemiLight.groundColor.copy(ground)
+      this.hemiLight.intensity = this.lightingConfig.standardLightScale
+    }
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.setRGB(0.04, 0.05, 0.09).lerp(new THREE.Color(0.55, 0.63, 0.72), day)
+    }
+  }
+
+  public setAmbientStrength(k: number): void {
+    this.lightingConfig.ambientStrength = k
+    this.updateSunPosition()
+  }
+
+  public setStandardLightScale(k: number): void {
+    this.lightingConfig.standardLightScale = k
+    this.updateSunPosition()
   }
 
   // UNUSED: Method for updating sky uniforms - kept for future use
@@ -3599,14 +3733,14 @@ varying vec3 vWorldPosition;
 void main() {
   vec4 worldPos = modelMatrix * vec4(position, 1.0);
   vWorldPosition = worldPos.xyz;
-  vNormal = normalize(normalMatrix * normal);
+  vNormal = normalize(mat3(modelMatrix) * normal);
 
   #ifdef USE_SHADOWMAP
     #if NUM_DIR_LIGHT_SHADOWS > 0
       vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * worldPos;
     #endif
     #if NUM_SPOT_LIGHT_SHADOWS > 0
-      vSpotLightShadowCoord[0] = spotShadowMatrix[0] * worldPos;
+      vSpotLightShadowCoord[0] = spotLightMatrix[0] * worldPos;
     #endif
   #endif
 
@@ -3679,6 +3813,7 @@ void main() {
       // ── Material — common lighting shader ───────────────────────────────────
       const uniforms: { [key: string]: { value: any } } = {
         ...THREE.UniformsLib.lights,
+        ...sceneLightUniforms(),
         // Sun — shared reference with terrain (auto-updates with scene)
         uSunDirection:       landUniforms?.uSunDirection        ?? { value: new THREE.Vector3(0.5, 0.8, 0.2) },
         uSunColor:           landUniforms?.uSunColor            ?? { value: new THREE.Color(1, 1, 0.9) },
@@ -3824,6 +3959,7 @@ void main() {
   }
 
   private applyQualitySettings(_tier: QualityTier, settings: QualitySettings): void {
+    this.adaptiveQualitySettings = settings
     // Pixel ratio
     this.renderer.setPixelRatio(settings.pixelRatio)
 
@@ -3841,6 +3977,12 @@ void main() {
     }
     this.renderer.shadowMap.type = settings.shadowMapType as THREE.ShadowMapType
     this.renderer.shadowMap.needsUpdate = true
+
+    // Sun shafts: off on the low tier, fewer steps on medium
+    if (this.godRays) {
+      this.godRays.settings.enabled = settings.godRaySteps > 0 && this.godRayUserEnabled
+      if (settings.godRaySteps > 0) this.godRays.settings.steps = settings.godRaySteps
+    }
 
     // Post-processing resolution scale (or bypass entirely on low)
     if (this.retroPostProcessing) {
@@ -4386,6 +4528,11 @@ void main() {
       }
 
       this.treeSway?.update(currentTime)
+
+      // Sun shadow frustum follows the player; lanterns follow the nearest anchors
+      this.updateShadowFollow()
+      const playerMeshForLights = this.playerController?.getMesh()
+      if (playerMeshForLights) this.localLights?.update(deltaTime, playerMeshForLights.position)
 
       // Update land system
       if (this.landSystem) {

@@ -58,6 +58,6 @@ void main() {
     shadow = calculateShadows();
   #endif
 
-  vec3 finalColor = applyLighting(concreteColor, vNormal, vPosition, vWorldPosition, shadow);
+  vec3 finalColor = applyLighting(concreteColor, vNormal, vWorldPosition, vWorldPosition, shadow);
   gl_FragColor = vec4(finalColor, 1.0);
 }

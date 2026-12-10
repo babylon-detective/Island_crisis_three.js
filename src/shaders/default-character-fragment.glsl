@@ -1,6 +1,7 @@
 // ============================================================================
 // Character Fragment Shader — Wind-Waker-style cel-shaded with per-object lighting
-// Standalone: does NOT include the common lighting system.
+// Includes the common lighting chunk only for shadows, the hemisphere ambient
+// and the pooled local lights; the key-light model below is its own.
 // Designed for bright, readable characters that pop against any background.
 //
 // Lighting model:
@@ -10,6 +11,20 @@
 //   • Banded cel-shaded diffuse + hard specular highlight
 //   • Fresnel outline (dark edge)
 // ============================================================================
+
+#ifdef USE_SHADOWMAP
+  #if NUM_DIR_LIGHT_SHADOWS > 0
+    varying vec4 vDirectionalShadowCoord[NUM_DIR_LIGHT_SHADOWS];
+  #endif
+  #if NUM_SPOT_LIGHT_SHADOWS > 0
+    varying vec4 vSpotLightShadowCoord[NUM_SPOT_LIGHT_SHADOWS];
+  #endif
+#endif
+
+#include ./common/lighting-fragment.glsl
+
+// 1 when the primary light is the sun (its shadow map applies), else 0
+uniform float uLightIsSun;
 
 // ---- primary dominant light ----
 uniform vec3  uLightDir;          // world-space direction (normalised)
@@ -46,25 +61,33 @@ varying vec3 vViewPosition;
 varying vec2 vUv;
 
 // ---- helpers ----
-float celDiffuse(vec3 N, vec3 L, float ambient, float bands) {
+float celDiffuse(vec3 N, vec3 L, float ambient, float bands, float lit) {
   float NdotL   = dot(N, L) * 0.5 + 0.5;      // half-lambert [0,1]
   float stepped = floor(NdotL * bands) / bands;
-  return mix(ambient, 1.0, stepped);
+  return mix(ambient, 1.0, stepped * lit);
 }
 
 void main() {
-  vec3 N = normalize(vNormal);
-  vec3 V = normalize(vViewPosition);            // toward camera
+  vec3 N = normalize(vNormal);                         // world space
+  vec3 V = normalize(cameraPosition - vWorldPosition); // toward camera
   vec3 L1 = normalize(uLightDir);
 
-  // ==== PRIMARY LIGHT (cel-shaded diffuse) ====
-  float diff1  = celDiffuse(N, L1, uAmbient, max(uBands, 1.0));
+  float shadow = 1.0;
+  #ifdef USE_SHADOWMAP
+    shadow = mix(1.0, calculateShadows(), uLightIsSun);
+  #endif
+
+  // ==== PRIMARY LIGHT (cel-shaded diffuse, shadowed) ====
+  float diff1  = celDiffuse(N, L1, uAmbient, max(uBands, 1.0), step(0.5, shadow));
   vec3 litColor = uModelColor * diff1 * uLightColor * uLightIntensity;
+
+  // ==== SKY AMBIENT + LOCAL LIGHTS (lanterns) ====
+  litColor += uModelColor * (icHemiAmbient(N) * 0.6 + icLocalLights(vWorldPosition, N));
 
   // ==== SECONDARY LIGHT (same treatment, additive) ====
   if (uLight2Intensity > 0.001) {
     vec3 L2    = normalize(uLight2Dir);
-    float diff2 = celDiffuse(N, L2, 0.0, max(uBands, 1.0));
+    float diff2 = celDiffuse(N, L2, 0.0, max(uBands, 1.0), 1.0);
     litColor   += uModelColor * diff2 * uLight2Color * uLight2Intensity;
   }
 
@@ -72,7 +95,7 @@ void main() {
   vec3  H        = normalize(L1 + V);
   float spec     = pow(max(dot(N, H), 0.0), uSpecPower);
   float specBand = step(0.5, spec);
-  litColor      += uLightColor * uSpecStrength * specBand;
+  litColor      += uLightColor * uSpecStrength * specBand * step(0.5, shadow);
 
   // ==== BRIGHTNESS BOOST (emissive-style lift) ====
   litColor += uModelColor * uBrightBoost;

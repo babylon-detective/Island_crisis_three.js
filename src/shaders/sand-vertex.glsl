@@ -18,7 +18,7 @@ varying vec2 vUv;
 
 void main() {
   vPosition = position;
-  vNormal = normalize(normalMatrix * normal);
+  vNormal = normalize(mat3(modelMatrix) * normal); // world space, like uSunDirection
   vec4 worldPosition = modelMatrix * vec4(position, 1.0);
   vWorldPosition = worldPosition.xyz;
   vUv = uv;
@@ -28,7 +28,7 @@ void main() {
       vDirectionalShadowCoord[0] = directionalShadowMatrix[0] * worldPosition;
     #endif
     #if NUM_SPOT_LIGHT_SHADOWS > 0
-      vSpotLightShadowCoord[0] = spotShadowMatrix[0] * worldPosition;
+      vSpotLightShadowCoord[0] = spotLightMatrix[0] * worldPosition;
     #endif
   #endif
 

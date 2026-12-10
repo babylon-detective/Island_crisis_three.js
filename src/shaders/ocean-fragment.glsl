@@ -8,6 +8,17 @@ uniform vec3 uSunDirection;
 uniform vec3 uSunColor;
 uniform float uSunIntensity;
 
+#ifdef USE_SHADOWMAP
+  #if NUM_DIR_LIGHT_SHADOWS > 0
+    varying vec4 vDirectionalShadowCoord[NUM_DIR_LIGHT_SHADOWS];
+  #endif
+  #if NUM_SPOT_LIGHT_SHADOWS > 0
+    varying vec4 vSpotLightShadowCoord[NUM_SPOT_LIGHT_SHADOWS];
+  #endif
+#endif
+
+#include ./common/shadow-fragment.glsl
+
 varying vec2 vUv;
 varying vec3 vPosition;
 varying vec3 vWorldPosition;
@@ -80,7 +91,11 @@ void main() {
     float sunDot = dot(normal, sunDir);
     
     // Calculate surface lighting based on sun visibility and normal direction
-    float surfaceLighting = max(0.0, sunDot) * sunVisibility; // Only positive when sun hits surface from above
+    float waterShadow = 1.0;
+    #ifdef USE_SHADOWMAP
+      waterShadow = mix(0.35, 1.0, calculateShadows()); // shade, not black: light still scatters in water
+    #endif
+    float surfaceLighting = max(0.0, sunDot) * sunVisibility * waterShadow; // Only positive when sun hits surface from above
     
     // Ambient lighting varies dramatically between day and night
     float ambientLevel = mix(0.02, 0.22, sunVisibility); // Keep night dark, day less flat

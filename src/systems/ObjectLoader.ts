@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { sceneLightUniforms } from './SceneLighting'
 import { WATER_NAME_PATTERN } from './WaterSystem'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { ObjectManager } from './ObjectManager'
@@ -144,6 +145,9 @@ interface ModelLoadConfig {
 }
 
 // Main object loader class
+/** Level meshes whose visual is dropped at load (collider kept). */
+const HIDDEN_VISUAL_PATTERN = /^Tower_Screens/i
+
 export class ObjectLoader {
   private static animationSystem: AnimationSystem
   private static objectManager: ObjectManager
@@ -624,6 +628,9 @@ export class ObjectLoader {
     return new THREE.ShaderMaterial({
       uniforms: {
         ...uniforms,
+        ...THREE.UniformsLib.lights,
+        ...sceneLightUniforms(),
+        uLightIsSun:      { value: 1.0 },
         // ---- model colour ----
         uModelColor:      { value: baseColor },
 
@@ -657,7 +664,8 @@ export class ObjectLoader {
       },
       vertexShader: shaders.vertex,
       fragmentShader: shaders.fragment,
-      side: THREE.DoubleSide
+      side: THREE.DoubleSide,
+      lights: true, // receive sun / spotlight shadows
     })
   }
 
@@ -704,6 +712,8 @@ export class ObjectLoader {
    * them with cameraManager for clipping prevention.
    */
   public static async loadLevelModel(): Promise<{
+    /** The level's root object (LIGHT_* lantern anchors live under it). */
+    levelRoot: THREE.Object3D
     collisionMeshes: THREE.Mesh[]
     visibleMeshes: THREE.Mesh[]
     waterMeshes: THREE.Mesh[]
@@ -743,6 +753,7 @@ export class ObjectLoader {
         fragmentShader: shaders.fragment,
         uniforms: {
           ...THREE.UniformsLib.lights,
+          ...sceneLightUniforms(),
           uTime:              u.uTime              ?? { value: 0 },
           uElevation:         u.uElevation         ?? { value: 8.0 },
           uRoughness:         u.uRoughness         ?? { value: 1.2 },
@@ -786,6 +797,7 @@ export class ObjectLoader {
         fragmentShader: shaders.fragment,
         uniforms: {
           ...THREE.UniformsLib.lights,
+          ...sceneLightUniforms(),
           uConcreteColor:      { value: new THREE.Color(0xb0aba6) },
           uConcreteDarkColor:  { value: new THREE.Color(0x7a7572) },
           // Lighting — shared references
@@ -820,6 +832,7 @@ export class ObjectLoader {
         fragmentShader: shaders.fragment,
         uniforms: {
           ...THREE.UniformsLib.lights,
+          ...sceneLightUniforms(),
           uSandColor:          { value: new THREE.Color(0xd4b896) },
           uSandDarkColor:      { value: new THREE.Color(0xa08055) },
           // Lighting — shared references
@@ -854,6 +867,7 @@ export class ObjectLoader {
         fragmentShader: shaders.fragment,
         uniforms: {
           ...THREE.UniformsLib.lights,
+          ...sceneLightUniforms(),
           uWoodColor:          { value: new THREE.Color(0xc8864e) },
           uWoodDarkColor:      { value: new THREE.Color(0x7d4e2a) },
           // Lighting — shared references
@@ -892,6 +906,14 @@ export class ObjectLoader {
         continue
       }
 
+      // ── Window panes: visual removed so sun shafts reach the interior ─────
+      // (their COL_ proxy still blocks falls; the lattice bars stay in Tower_Trim)
+      if (HIDDEN_VISUAL_PATTERN.test(mesh.name)) {
+        mesh.visible = false
+        mesh.castShadow = false
+        continue
+      }
+
       // ── Material replacement ─────────────────────────────────────────────
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
 
@@ -913,8 +935,12 @@ export class ObjectLoader {
         } else if (matName === 'wood') {
           replacedMats.push(await getWoodMaterial())
         } else {
-          // Keep original material as MeshStandardMaterial
+          // Keep original material as MeshStandardMaterial. There is no
+          // environment map, so fully metallic surfaces (Gold, Metal_Dark)
+          // would render near-black: cap metalness for the retro look.
           if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial) {
+            if (mat.metalness > 0.35) mat.metalness = 0.35
+            if (mat.roughness < 0.45) mat.roughness = 0.45
             replacedMats.push(mat)
           } else {
             replacedMats.push(new THREE.MeshStandardMaterial({
@@ -1049,7 +1075,7 @@ export class ObjectLoader {
     console.log(`🏗️ level_01.glb loaded — ${meshChildren.length} meshes, ${collisionMeshes.length} collision-only (${groundMeshes.length} ground + ${wallMeshes.length} wall + ${stairMeshes.length} stair), size (${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)})`)
 
     if (waterMeshes.length) console.log(`🌊 level_01.glb water meshes: ${waterMeshes.map(m => m.name).join(', ')}`)
-    return { collisionMeshes, visibleMeshes, waterMeshes, colliderWorld }
+    return { levelRoot: model, collisionMeshes, visibleMeshes, waterMeshes, colliderWorld }
   }
 
   // Get default scene configuration
