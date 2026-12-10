@@ -89,8 +89,8 @@ break batches.
 | `ocean-fragment` | ~120 | Caustics, Fresnel, specular, foam, fog |
 | `land-fragment` | ~100 | Noise, slope blend, toon lighting, shadows |
 | `default-character` | ~60 | 2-light toon, rim, specular, outline |
-| `default-light` | ~40 | 1–2 lights, toon steps |
-| `crystal/hologram/pulse/spiral` | ~30 | Animated effects |
+| `land/sand/concrete/wood` | ~40–100 | Level materials, toon lighting |
+| `hologram` | ~30 | Save Keeper halo |
 
 **When adding new shaders:**
 1. Keep fragment shaders under 80 instructions for non-hero objects.
@@ -794,10 +794,10 @@ The scene pass still evaluates every shader at full geometric complexity.
 ### 10.3 Adding New Post-FX to the Retro Shader
 
 To add a new effect (e.g., vignette, chromatic aberration) without adding a
-render pass, add it directly to `retro-postprocess-fragment.glsl`:
+render pass, add it directly to the inline fragment shader in `RetroPostProcessingSystem.ts`:
 
 ```glsl
-// In retro-postprocess-fragment.glsl, after existing effects:
+// In RetroPostProcessingSystem.ts (inline fragment shader), after existing effects:
 // --- Vignette ---
 float vignette = smoothstep(0.8, 0.3, length(vUv - 0.5));
 color.rgb *= mix(1.0, vignette, uVignetteStrength);
@@ -875,7 +875,7 @@ compatibility but not yet adopted.
 A gradual per-shader migration rather than a big-bang rewrite:
 
 ```
-Phase 1: Simplest shaders (crystal, hologram, pulse, spiral)
+Phase 1: Simplest shaders (hologram, silhouette)
   └─ Learn the TSL API with low-risk shaders
   └─ Verify WebGL backend produces identical output to GLSL
 

@@ -184,8 +184,6 @@ export class ObjectLoader {
     console.log('🔄 Loading default scene objects...')
     
     await Promise.all([
-      this.loadAnimatedObjects(),
-      this.loadShaderObjects(),
       this.loadHologramObject()
     ])
 
@@ -414,181 +412,6 @@ export class ObjectLoader {
       case 'easeOutElastic': return Easing.easeOutElastic
       case 'easeInOutQuad': return Easing.easeInOutQuad
       default: return Easing.linear
-    }
-  }
-
-  // Load animated objects (4 meshes with different shaders)
-  private static async loadAnimatedObjects(): Promise<void> {
-    const animatedConfigs: ObjectConfig[] = [
-      {
-        id: 'animated-0',
-        type: 'animated',
-        geometry: { type: 'box', params: [1, 1, 1] },
-        material: {
-          type: 'shader',
-          shaderConfig: {
-            vertexPath: 'src/shaders/noise-vertex.glsl',
-            fragmentPath: 'src/shaders/noise-fragment.glsl'
-          },
-          uniforms: {
-            uTime: { value: 0 },
-            uAmplitude: { value: 0.2 },
-            uColorA: { value: new THREE.Color(0xff0040) },
-            uColorB: { value: new THREE.Color(0x0040ff) }
-          },
-          side: THREE.DoubleSide
-        },
-        transform: { position: [-4.5, 10, 0] },
-        animations: [
-          {
-            type: 'rotation',
-            duration: 2000,
-            easing: 'linear',
-            loop: true,
-            target: { rotation: [0, Math.PI * 2, 0] }
-          }
-        ],
-        userData: { baseY: 10 }
-      },
-      {
-        id: 'animated-1',
-        type: 'animated',
-        geometry: { type: 'sphere', params: [0.5, 32, 32] },
-        material: {
-          type: 'shader',
-          shaderConfig: {
-            vertexPath: 'src/shaders/spiral-vertex.glsl',
-            fragmentPath: 'src/shaders/spiral-fragment.glsl'
-          },
-          uniforms: {
-            uTime: { value: 0 },
-            uAmplitude: { value: 0.2 },
-            uColorA: { value: new THREE.Color(0xff0040) },
-            uColorB: { value: new THREE.Color(0x0040ff) }
-          },
-          side: THREE.DoubleSide
-        },
-        transform: { position: [-1.5, 30, 0] }, // Pre-moved up by 20 units
-        animations: [
-          {
-            type: 'position',
-            duration: 1000,
-            easing: 'easeOutElastic',
-            loop: true,
-            yoyo: true,
-            target: { position: [-1.5, 32, 0] }
-          }
-        ],
-        userData: { baseY: 30 }
-      },
-      {
-        id: 'animated-2',
-        type: 'animated',
-        geometry: { type: 'cone', params: [0.5, 1, 8] },
-        material: {
-          type: 'shader',
-          shaderConfig: {
-            vertexPath: 'src/shaders/pulse-vertex.glsl',
-            fragmentPath: 'src/shaders/pulse-fragment.glsl'
-          },
-          uniforms: {
-            uTime: { value: 0 },
-            uAmplitude: { value: 0.2 },
-            uColorA: { value: new THREE.Color(0xff0040) },
-            uColorB: { value: new THREE.Color(0x0040ff) }
-          },
-          side: THREE.DoubleSide
-        },
-        transform: { position: [1.5, 30, 0] }, // Pre-moved up by 20 units
-        animations: [
-          {
-            type: 'scale',
-            duration: 1500,
-            easing: 'easeInOutCubic',
-            loop: true,
-            yoyo: true,
-            target: { scale: [1.5, 1.5, 1.5] }
-          }
-        ],
-        userData: { baseY: 30 }
-      },
-      {
-        id: 'animated-3',
-        type: 'animated',
-        geometry: { type: 'cylinder', params: [0.3, 0.3, 1, 16] },
-        material: {
-          type: 'shader',
-          shaderConfig: {
-            vertexPath: 'src/shaders/crystal-vertex.glsl',
-            fragmentPath: 'src/shaders/crystal-fragment.glsl'
-          },
-          uniforms: {
-            uTime: { value: 0 },
-            uAmplitude: { value: 0.2 },
-            uColorA: { value: new THREE.Color(0xff0040) },
-            uColorB: { value: new THREE.Color(0x0040ff) }
-          },
-          side: THREE.DoubleSide
-        },
-        transform: { position: [4.5, 10, 0] },
-        animations: [
-          {
-            type: 'combined',
-            duration: 3000,
-            easing: 'linear',
-            loop: true,
-            target: {
-              rotation: [Math.PI * 2, Math.PI * 2, 0],
-              scale: [0.5, 0.5, 0.5]
-            }
-          }
-        ],
-        userData: { baseY: 10 }
-      }
-    ]
-
-    for (const config of animatedConfigs) {
-      try {
-        await this.createObjectFromConfig(config)
-      } catch (error) {
-        console.warn(`⚠️ Failed to create ${config.id}, using fallback`, error)
-        await this.createFallbackObject(config)
-      }
-    }
-  }
-
-  // Load shader objects
-  private static async loadShaderObjects(): Promise<void> {
-    const shaderConfig: ObjectConfig = {
-      id: 'shader-plane',
-      type: 'shader',
-      geometry: { type: 'plane', params: [4, 4, 32, 32] },
-      material: {
-        type: 'shader',
-        shaderConfig: {
-          vertexPath: 'src/shaders/vertex.glsl',
-          fragmentPath: 'src/shaders/fragment.glsl'
-        },
-        uniforms: {
-          uTime: { value: 0 },
-          uAmplitude: { value: 0.2 },
-          uColorA: { value: new THREE.Color(0xff0040) },
-          uColorB: { value: new THREE.Color(0x0040ff) }
-        },
-        side: THREE.DoubleSide,
-        transparent: true
-      },
-      transform: { 
-        position: [-6, 0, 0],
-        rotation: [-Math.PI * 0.25, 0, 0]
-      }
-    }
-
-    try {
-      await this.createObjectFromConfig(shaderConfig)
-    } catch (error) {
-      console.warn(`⚠️ Failed to create shader plane, using fallback`, error)
-      await this.createFallbackObject(shaderConfig)
     }
   }
 
@@ -874,8 +697,7 @@ export class ObjectLoader {
    *
    * • Meshes whose name starts with "COL" or "collision" (case-insensitive)
    *   are hidden and baked into a HeightmapCollider for O(1) ground queries.
-   * • Materials named "land" get the full land ShaderMaterial (earth texture).
-   * • Materials named "concrete" get a default-light ShaderMaterial.
+   * • Materials named "land", "sand", "concrete" and "wood" get the matching level ShaderMaterial.
    * • Other materials are kept as-is (MeshStandardMaterial).
    *
    * Returns { collisionMeshes, visibleMeshes } so the caller can register

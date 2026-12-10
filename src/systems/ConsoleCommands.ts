@@ -28,6 +28,7 @@ interface AppReference {
   parameterGUI?: any
   parameterIntegration?: any
   retroPostProcessing?: any
+  footIK?: import('./FootIKSystem').FootIKSystem | null
   deviceType: string
   inputMethods: string[]
 }
@@ -943,6 +944,8 @@ export class ConsoleCommands {
 - setPlayerPosition(x, y, z)       - Set player position
 - getPlayerStatus()                - Show player status and config
 - togglePlayerDebug()              - Toggle player debug wireframe
+- footIKDebug(on?)                - Foot IK debug spheres (ground hits / ankle targets)
+- footIK(on?)                     - Enable / disable foot IK
 - checkPlayerSpeeds()              - Check current player speeds
 - syncPlayerSpeeds()               - Sync speeds from ParameterManager
 - diagnosePlayerIssues()           - Comprehensive player issue diagnosis
@@ -1037,8 +1040,8 @@ export class ConsoleCommands {
 💡 Examples:
 - moveObject('hologram', 0, 15, 0)  // Auto-locks animated objects
 - moveObject('hologram', 0, 15, 0, false)  // Don't auto-lock
-- lockObject('animated-0')
-- lookAtObject('animated-0')        // Point camera at object
+- lockObject('hologram')
+- lookAtObject('hologram')        // Point camera at object
 - setCameraPosition(10, 5, 10)     // Move camera
 - setCameraPosition(10, 5, 10, 0, 0, 0) // Move camera, look at origin
 - switchCamera('thirdperson')        // Switch to third-person camera
@@ -1134,6 +1137,16 @@ export class ConsoleCommands {
     win.getPlayerStatus = () => this.getPlayerStatus()
     win.togglePlayerDebug = () => this.togglePlayerDebug()
     win.setMeshGroundOffset = (offset: number) => this.setMeshGroundOffset(offset)
+    win.footIKDebug = (on: boolean = true) => {
+      if (!this.app.footIK) { console.error('Foot IK not available'); return }
+      this.app.footIK.setDebug(on)
+      console.log(`🦶 Foot IK debug ${on ? 'on (green = ground hit, orange = ankle target)' : 'off'}`, this.app.footIK.getState())
+    }
+    win.footIK = (on: boolean = true) => {
+      if (!this.app.footIK) { console.error('Foot IK not available'); return }
+      this.app.footIK.settings.enabled = on
+      console.log(`🦶 Foot IK ${on ? 'enabled' : 'disabled'}`)
+    }
     
     // Collision System Commands
     win.testCollision = (x: number = 0, y: number = 10, z: number = 0) => this.testCollision(x, y, z)

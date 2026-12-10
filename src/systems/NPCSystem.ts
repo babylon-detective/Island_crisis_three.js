@@ -93,6 +93,12 @@ export class NPCSystem {
   private hostileNPCs: Set<string> = new Set()
   private interactionCooldowns: Map<string, number> = new Map()
   private defeatedNPCs: Set<string> = new Set()
+  /**
+   * Visual-only vertical easing per NPC: a stair tread snaps npc.position.y in
+   * one frame; the model eases over it (critically damped) so the body glides
+   * while foot IK plants the feet. Slopes (rise within the slope rate) pass through.
+   */
+  private stepSmooth = new Map<string, { x: number; y: number; z: number; off: number; vel: number }>()
 
   private gltfLoader = new GLTFLoader()
   private sourceModel: THREE.Group | null = null
@@ -262,6 +268,7 @@ export class NPCSystem {
     if (!npc) return
     this.scene.remove(npc.model)
     this.charAnimSystem.unregisterCharacter(id)
+    this.stepSmooth.delete(id)
     this.npcs.delete(id)
     this.cachedNPCList = null
     this.hostileNPCs.delete(id)
@@ -373,8 +380,29 @@ export class NPCSystem {
       }
 
       npc.model.position.copy(npc.position)
+      npc.model.position.y += this.smoothStep(npc, swimming, deltaTime)
       npc.model.rotation.y = npc.rotation
     }
+  }
+
+  private smoothStep(npc: NPCInstance, swimming: boolean, dt: number): number {
+    const p = npc.position
+    let st = this.stepSmooth.get(npc.id)
+    if (!st) { st = { x: p.x, y: p.y, z: p.z, off: 0, vel: 0 }; this.stepSmooth.set(npc.id, st) }
+    const dy = p.y - st.y
+    const h = Math.hypot(p.x - st.x, p.z - st.z)
+    if (swimming || h > 1.5 || Math.abs(dy) > 0.6) {
+      st.off = 0; st.vel = 0 // teleport / water: no easing
+    } else if (Math.abs(dy) > h * 0.8 + 0.04) {
+      st.off -= dy // discontinuity (step): keep the body where it was
+    }
+    st.x = p.x; st.y = p.y; st.z = p.z
+    const omega = 2 / 0.1
+    const e = Math.exp(-omega * dt)
+    const t = (st.vel + omega * st.off) * dt
+    st.vel = (st.vel - omega * t) * e
+    st.off = THREE.MathUtils.clamp((st.off + t) * e, -0.6, 0.6)
+    return st.off
   }
 
   // --------------------------------------------------------------------------

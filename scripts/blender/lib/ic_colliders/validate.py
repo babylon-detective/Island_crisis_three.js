@@ -16,9 +16,11 @@ MAX_STEP = 0.45
 def _stair_rises(obj) -> list[float]:
     """Height differences between consecutive tread tops, in world metres."""
     mw = np.array(obj.matrix_world)
+    s2 = float(np.prod(np.abs(obj.matrix_world.to_scale())[:2]))
     tops = []
     for p in obj.data.polygons:
-        if p.normal.z > 0.9:
+        # treads only: flat and at least 0.5 m² (rail/parapet tops are narrow strips)
+        if p.normal.z > 0.9 and p.area * s2 >= 0.5:
             z = (mw @ np.array([*p.center, 1.0]))[2]
             tops.append(round(z, 3))
     tops = sorted(set(tops))
@@ -29,13 +31,14 @@ def run(table: dict, allow_review: bool = False):
     errors, warnings = [], []
     cols = [o for o in bpy.data.objects if o.type == "MESH" and o.name.startswith("COL_")]
     total = 0
+    hidden = []
     for o in cols:
         if o.name in table.get("legacy_hide", []):
             if o.visible_get():
                 errors.append(f"{o.name}: legacy collider is visible and would be exported")
             continue
         if not o.visible_get():
-            warnings.append(f"{o.name}: hidden, so it will NOT be exported")
+            hidden.append(o.name)
             continue
         tris = proxy.tri_count(o)
         total += tris
@@ -58,6 +61,10 @@ def run(table: dict, allow_review: bool = False):
             json.loads(o.get("ic_params", "{}"))
         except ValueError:
             errors.append(f"{o.name}: ic_params is not valid JSON")
+    if hidden:
+        # A hidden proxy is silently missing from the GLB (use_visible), so it's an error.
+        errors.append(f"{len(hidden)} colliders are hidden and would NOT be exported "
+                      f"(e.g. {', '.join(hidden[:5])}); un-hide them or their collection")
     if total > MAX_TOTAL_TRIS:
         errors.append(f"total collider triangles {total} > {MAX_TOTAL_TRIS}")
     return errors, warnings, total

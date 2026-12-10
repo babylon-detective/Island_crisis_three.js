@@ -3,6 +3,12 @@
 Status: **partly implemented** (2026-11-28).
 
 * **Done:**
+  * 2026-12-10: the Building collection was redesigned in a cyberpunk-Islamic style
+    (`build_tower.py`, `build_pavilion.py`), keeping the original footprint and floor heights.
+    A spiral stair now runs inside the tower from the beach floor to the roof kiosk.
+  * 2026-12-10: the building was merged into clean `Tower_*` meshes, the stairs were rebuilt at
+    character scale (0.19 m rise), and the trees became instanced forests with one trunk
+    capsule per trunk (`scripts/blender/README.md`).
   * Blender proxy tooling (`scripts/blender/lib/ic_colliders`, workflow in
     `scripts/blender/README.md`) and the `ic_*` authoring contract (§3.1).
   * The `EnvElement` parser and a static `CollisionWorld` (`src/systems/collision/`).
@@ -12,8 +18,13 @@ Status: **partly implemented** (2026-11-28).
 * **Deviation:** the static world uses three's bundled `Octree` + `Capsule`
   (`three/examples/jsm/math`) instead of `three-mesh-bvh`, so there is no new
   dependency. Swap it in later if query cost grows.
+  * Grounded locomotion on the world path: snap-down, moving along the slope
+    plane, no upward launch from walkable push-outs, a critically damped visual
+    and camera step offset (both directions), and coyote-time grounded state for
+    animation. `maxStepHeight` is 0.45 m. Foot IK sits on top of this
+    (`docs/FOOT_IK.md`).
 * **Not done yet:**
-  * The full `KinematicCharacterController` and snap-down tuning.
+  * The full `KinematicCharacterController` (sweep-based step-up).
   * Dynamic shapes, volumes (water/sand), and the debug Environment tab.
   * `npm run env:validate`, and the camera on `CollisionWorld`.
 
@@ -204,13 +215,15 @@ hit. That answers "what is the player interacting with?" for:
 Stairs use **step-offset on the real treads** (designer decision). The
 controller needs three things to keep this smooth:
 
-1. **Camera / visual smoothing.** The capsule snaps up each tread. The mesh and
-   the camera follow through a short vertical lerp (about 0.08 s), so the view
-   doesn't jitter.
-2. **Snap-down** when descending, so the character doesn't go airborne between
-   treads.
-3. **Authoring rule:** `rise` must be ≤ `maxStepHeight` (default 0.4 m). The
-   validator enforces this.
+1. **Camera / visual smoothing (done).** The capsule snaps up and down each
+   tread. The mesh and the camera follow through a critically damped offset
+   (`stepSmoothTime`, 0.1 s), so the view doesn't jitter. Foot IK puts the feet
+   on the real treads while the body glides.
+2. **Snap-down (done)** when descending, within `maxStepHeight +
+   snapDistanceExtra + speed·dt·tan 60°`, so the character doesn't go airborne
+   between treads.
+3. **Authoring rule:** `rise` must be ≤ `maxStepHeight` (0.45 m, the same as
+   `MAX_STEP` in `ic_colliders/validate.py`). The validator enforces this.
 
 ### 2.5 `CollisionWorld`: one registry, one query API
 

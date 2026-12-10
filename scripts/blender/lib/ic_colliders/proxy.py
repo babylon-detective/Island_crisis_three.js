@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from contextlib import contextmanager
 
 import bmesh
 import bpy
@@ -43,6 +44,31 @@ def root() -> bpy.types.Collection:
 
 def kind_collection(kind: str) -> bpy.types.Collection:
     return collection(f"{ROOT}_{kind}", root())
+
+
+@contextmanager
+def colliders_shown():
+    """Temporarily un-hide (eye icon) Colliders and its sub-collections in the view layer.
+
+    Designers hide them while working; export uses use_visible, so they must be shown
+    for the export itself. The previous state is restored afterwards.
+    """
+    changed = []
+
+    def walk(lc):
+        if lc.name.startswith(ROOT) and lc.hide_viewport:
+            lc.hide_viewport = False
+            changed.append(lc)
+        for c in lc.children:
+            walk(c)
+
+    walk(bpy.context.view_layer.layer_collection)
+    bpy.context.view_layer.update()
+    try:
+        yield [lc.name for lc in changed]
+    finally:
+        for lc in changed:
+            lc.hide_viewport = True
 
 
 def move_to(obj, col):

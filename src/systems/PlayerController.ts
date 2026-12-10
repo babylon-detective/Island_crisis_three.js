@@ -120,8 +120,31 @@ export class PlayerController {
   // Water / swimming
   private waterSystem: WaterSystem | null = null
   private swimClock: number = 0
-  /** Visual-only vertical offset that eases the mesh up stair treads (world collision path). */
+  /**
+   * Visual-only vertical offset (mesh + camera) that absorbs discontinuous
+   * capsule moves — step-ups, snap-downs, push-outs off tread edges — and eases
+   * back to 0 with a critically damped spring, so stairs read as a smooth ramp.
+   */
   private stepSmoothOffset: number = 0
+  private stepSmoothVel: number = 0
+  /** Spring time for stepSmoothOffset (s). */
+  public stepSmoothTime: number = 0.1
+  /** Seconds since the capsule last touched ground (0 while grounded). */
+  private airTime: number = 0
+  /** Seconds since the last real launch (auto-jump / climb). */
+  private sinceLaunch: number = Infinity
+  /** Seconds the capsule has been continuously grounded (auto-jump cooldown). */
+  private groundedTime: number = 0
+  /** Minimum total drop for the running auto-jump to fire at a ledge (m). */
+  public ledgeMinDrop: number = 1.0
+  /** Coyote time: locomotion still counts as grounded for this long after leaving the ground. */
+  public groundGraceTime: number = 0.12
+  /** Extra snap-down reach on top of maxStepHeight (m), plus the slope term per frame. */
+  public snapDistanceExtra: number = 0.1
+  /** Last ground surface under the capsule (world path; up on the heightmap path). */
+  private groundNormal = new THREE.Vector3(0, 1, 0)
+  private groundKind: string = 'terrain'
+  private readonly _camPos = new THREE.Vector3()
 
   // Wall push — normal points out of the wall (XZ only)
   private wallNormal = new THREE.Vector3()
@@ -141,10 +164,6 @@ export class PlayerController {
   private collisionVolume!: CollisionVolume
   private _tempNewPosition: THREE.Vector3 = new THREE.Vector3()
   
-  // Ground detection hysteresis to prevent flickering
-  private groundStateBuffer: boolean = false
-  private groundStateFrames: number = 0
-  private readonly groundStateThreshold: number = 3 // Require 3 frames of consistent state before changing
 
   // Dialogue manager (optional — set after construction for contextual action)
   private dialogueManager: DialogueManager | null = null
@@ -1273,20 +1292,17 @@ export class PlayerController {
     }
     
     // Auto-jump at ledges — fires when the player is running and the ground
-    // drops away ahead of them (no key press required).
+    // drops away ahead of them (no key press required). A continuous slope or a
+    // stair flight is not a ledge: the drop must exceed what the surface grade
+    // here and there explains by more than 1 m, and the far ground must not be
+    // a stair / ramp collider.
     if (this.state.isRunning && this.state.onGround && this.state.canJump && !this.state.isSwimming) {
       const hSpeed = Math.sqrt(this.state.velocity.x ** 2 + this.state.velocity.z ** 2)
-      if (hSpeed > 0.1) {
-        const lookAheadDist = 0.9
-        const lookAheadX = this.state.position.x + (this.state.velocity.x / hSpeed) * lookAheadDist
-        const lookAheadZ = this.state.position.z + (this.state.velocity.z / hSpeed) * lookAheadDist
-        const currentGroundH = this.groundUnderPlayer(this.state.position.x, this.state.position.z)
-        const aheadGroundH = this.groundUnderPlayer(lookAheadX, lookAheadZ)
-        if (currentGroundH > -Infinity && aheadGroundH < currentGroundH - 1.0) {
-          this.state.velocity.y = this.config.jumpForce
-          this.state.canJump = false
-          this.state.onGround = false
-        }
+      if (hSpeed > 0.1 && this.isLedgeAhead(this.state.velocity.x / hSpeed, this.state.velocity.z / hSpeed)) {
+        this.state.velocity.y = this.config.jumpForce
+        this.state.canJump = false
+        this.state.onGround = false
+        this.markLaunched()
       }
     }
 
@@ -1295,6 +1311,68 @@ export class PlayerController {
     // Reset jump flag when on ground
     if (this.state.onGround) {
       this.state.canJump = true
+    }
+  }
+
+  /**
+   * True only at a real ledge ahead: the ground profile along (dx, dz) has a
+   * single near-vertical drop (steeper than any walkable surface), the ground
+   * before it is within a step of the feet, and the total drop reaches
+   * ledgeMinDrop (or there is no ground). Hills, stairs, ramps and bumpy ground
+   * never qualify.
+   */
+  private isLedgeAhead(dx: number, dz: number): boolean {
+    if (this.sinceLaunch < this.airTime + 0.3 || this.groundedTime < 0.3) return false
+    const pos = this.state.position
+    const feet = pos.y - this.config.height * 0.5
+    const fromY = this.collisionSystem.hasWorld() ? feet + this.config.maxStepHeight : undefined
+    const STEP = 0.3
+    const CLIFF = STEP * 2.75 // tan 70°: steeper than any walkable surface
+    let prev = feet
+    let cliff = false
+    for (let i = 1; i <= 4; i++) {
+      const hit = this.collisionSystem.getGroundHit(pos.x + dx * STEP * i, pos.z + dz * STEP * i, fromY)
+      if (hit && (hit.kind === 'stair' || hit.kind === 'ramp')) return false
+      const y = hit ? hit.y : -Infinity
+      if (!cliff) {
+        if (prev - y > CLIFF) {
+          // the surface before the drop must be walkable ground near the feet
+          if (Math.abs(prev - feet) > this.config.maxStepHeight) return false
+          cliff = true
+        } else if (Math.abs(y - feet) > this.config.maxStepHeight + STEP * i * 1.73) {
+          return false // ground ahead is out of reach anyway (wall / pit handled by falling)
+        }
+      }
+      prev = y
+    }
+    return cliff && feet - prev >= this.ledgeMinDrop
+  }
+
+  private markLaunched(): void {
+    this.sinceLaunch = 0
+  }
+
+  /** Max distance the capsule may be pulled down onto the ground while walking. */
+  private snapDistance(deltaTime: number): number {
+    const hSpeed = Math.hypot(this.state.velocity.x, this.state.velocity.z)
+    // tan(60°) ≈ 1.73: steepest walkable surface (CollisionWorld minNormalY 0.5)
+    return this.config.maxStepHeight + this.snapDistanceExtra + hSpeed * deltaTime * 1.73
+  }
+
+  /** Critically damped decay of the visual step offset toward 0. */
+  private updateStepSmoothing(deltaTime: number): void {
+    const maxOff = Math.max(0.2, this.config.maxStepHeight + 0.3)
+    this.stepSmoothOffset = THREE.MathUtils.clamp(this.stepSmoothOffset, -maxOff, maxOff)
+    const omega = 2 / Math.max(0.01, this.stepSmoothTime)
+    const x = this.stepSmoothOffset
+    const v = this.stepSmoothVel
+    const e = Math.exp(-omega * deltaTime)
+    const t = (v + omega * x) * deltaTime
+    this.stepSmoothVel = (v - omega * t) * e
+    this.stepSmoothOffset = (x + t) * e
+    if (Math.abs(this.stepSmoothOffset) < 1e-4 && Math.abs(this.stepSmoothVel) < 1e-3) {
+      this.stepSmoothOffset = 0
+      this.stepSmoothVel = 0
     }
   }
 
@@ -1320,7 +1398,7 @@ export class PlayerController {
     const facingDir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw))
     const feetY = this.state.position.y - this.config.height * 0.5
     const playerFeet = new THREE.Vector3(this.state.position.x, feetY, this.state.position.z)
-    return !!this.climbSystem.checkClimbable(playerFeet, facingDir, this.config.radius, this.config.height)
+    return !!this.climbSystem.checkClimbable(playerFeet, facingDir, this.config.radius, this.config.height, this.config.maxStepHeight)
   }
 
   /** While this returns true, confirm/fight are not routed to battle/dialogue/pickup. */
@@ -1341,12 +1419,19 @@ export class PlayerController {
     this.updateWaterState()
     if (this.state.isSwimming) {
       this.updateSwimPhysics(deltaTime)
-      return
-    }
-    if (this.collisionSystem.hasWorld()) {
+    } else if (this.collisionSystem.hasWorld()) {
       this.updatePhysicsWorld(deltaTime)
-      return
+    } else {
+      this.updatePhysicsHeightmap(deltaTime)
     }
+    this.airTime = this.state.onGround ? 0 : this.airTime + deltaTime
+    this.groundedTime = this.state.onGround ? this.groundedTime + deltaTime : 0
+    this.sinceLaunch += deltaTime
+    this.updateStepSmoothing(deltaTime)
+  }
+
+  private updatePhysicsHeightmap(deltaTime: number): void {
+    const wasGrounded = this.state.onGround
 
     // Stop at walls / steep faces before integrating (also drives the push anim)
     this.applyWallBlocking(deltaTime)
@@ -1445,11 +1530,16 @@ export class PlayerController {
       const capsuleBottomY = this.state.position.y - (this.config.height * 0.5)
       const distanceToGround = capsuleBottomY - groundHeight
       const isNotMovingUp = this.state.velocity.y <= 0.5
-      const groundedByProbe = distanceToGround <= this.config.groundCheckDistance && isNotMovingUp
+      // Walking downhill / down steps: stay glued to the ground (snap down)
+      // instead of briefly going airborne every frame.
+      const reach = wasGrounded ? this.snapDistance(deltaTime) : this.config.groundCheckDistance
+      const groundedByProbe = distanceToGround <= reach && isNotMovingUp
 
       this.state.onGround = groundedByProbe
       if (groundedByProbe) {
         // Snap capsule bottom to terrain and clear negative vertical velocity.
+        const drop = distanceToGround
+        if (drop > this.config.groundCheckDistance) this.stepSmoothOffset += drop
         this.state.position.y = groundHeight + (this.config.height * 0.5)
         if (this.state.velocity.y < 0) this.state.velocity.y = 0
       }
@@ -1473,16 +1563,127 @@ export class PlayerController {
    * gives step-up on stair treads and makes interiors / multi-floor buildings work.
    */
   private updatePhysicsWorld(deltaTime: number): void {
+    const wasGrounded = this.state.onGround && this.state.velocity.y <= 0.5
+    if (wasGrounded) this.walkWorld(deltaTime)
+    else this.fallWorld(deltaTime)
+    this.collisionVolume.position.copy(this.state.position)
+  }
+
+  private readonly _support = { y: -Infinity, normal: new THREE.Vector3(0, 1, 0), kind: 'terrain' }
+
+  /**
+   * Ground supporting the capsule footprint at (x, z): the centre probe, raised
+   * by any ring sample (0.6·r forward/back/left/right) that sits clearly above
+   * the centre's surface plane. On a continuous slope the ring lies on the plane
+   * and the centre wins (no float); at a stair riser the forward sample sees the
+   * next tread before the capsule reaches it (step-up), and going down the back
+   * sample holds the capsule until its footprint clears the edge.
+   */
+  private footprintSupport(x: number, z: number, fromY: number, dirX: number, dirZ: number): typeof this._support {
+    const out = this._support
+    const c = this.collisionSystem.getGroundHit(x, z, fromY)
+    if (!c) { out.y = -Infinity; out.normal.set(0, 1, 0); out.kind = 'none'; return out }
+    out.y = c.y
+    out.normal.copy(c.normal)
+    out.kind = c.kind
+    const n = out.normal
+    const cy = c.y
+    const ny = Math.max(n.y, 0.5)
+    const r = this.config.radius * 0.6
+    // forward, back, left, right
+    const sx = [dirX, -dirX, -dirZ, dirZ]
+    const sz = [dirZ, -dirZ, dirX, -dirX]
+    for (let i = 0; i < 4; i++) {
+      const ox = sx[i] * r, oz = sz[i] * r
+      const h = this.collisionSystem.getGroundHit(x + ox, z + oz, fromY)
+      if (!h) continue
+      const plane = cy - (n.x * ox + n.z * oz) / ny
+      if (h.y > plane + 0.04 && h.y > out.y) {
+        out.y = h.y
+        out.kind = h.kind
+      }
+    }
+    return out
+  }
+
+  /**
+   * Grounded movement on the world path: kinematic, like engine character
+   * controllers. Find the footprint support at the desired spot first (that is
+   * the step-up / snap-down), then collide the capsule — lifted clear of the
+   * support plane — against walls only.
+   */
+  private walkWorld(deltaTime: number): void {
+    const v = this.state.velocity
+    const pos = this.state.position
+    const half = this.config.height * 0.5
+    const feet = pos.y - half
+    const fromY = feet + this.config.maxStepHeight
+    if (v.y < 0) v.y = 0
+
+    const hSpeed = Math.hypot(v.x, v.z)
+    let dirX = 0, dirZ = 1
+    if (hSpeed > 1e-4) { dirX = v.x / hSpeed; dirZ = v.z / hSpeed }
+    else { const yaw = this.mesh?.rotation.y ?? 0; dirX = Math.sin(yaw); dirZ = Math.cos(yaw) }
+
+    // Expected height if we just followed the current ground plane
+    const n0 = this.groundNormal
+    const planeDy = n0.y >= 0.5 ? -(n0.x * v.x + n0.z * v.z) / n0.y * deltaTime : 0
+    const expectedY = pos.y + planeDy
+
+    let x = pos.x + v.x * deltaTime
+    let z = pos.z + v.z * deltaTime
+    let sup = this.footprintSupport(x, z, fromY, dirX, dirZ)
+
+    // Wall pass: capsule lifted so its round bottom clears the support plane
+    const supY = Number.isFinite(sup.y) ? sup.y : feet
+    const ny = Math.max(sup.normal.y, 0.5)
+    const lift = this.config.radius * (1 / ny - 1) + 0.03
+    this._tempNewPosition.set(x, Math.max(supY, feet - this.snapDistance(deltaTime)) + half + lift, z)
+    const collision = this.collisionSystem.checkCollision('player', this._tempNewPosition)
+    let wallHit = false
+    if (collision.hasCollision && collision.normal.y < 0.5) {
+      const n = collision.normal
+      const hl = Math.hypot(n.x, n.z)
+      x = collision.correctedPosition.x
+      z = collision.correctedPosition.z
+      if (hl > 1e-4) {
+        const nx = n.x / hl, nz = n.z / hl
+        const into = v.x * nx + v.z * nz
+        if (into < 0) { v.x -= into * nx; v.z -= into * nz }
+        wallHit = true
+        this.registerWallContact(nx, nz, deltaTime)
+      }
+      sup = this.footprintSupport(x, z, fromY, dirX, dirZ)
+    }
+    if (!wallHit) this.decayPush(deltaTime)
+
+    pos.x = x
+    pos.z = z
+    if (Number.isFinite(sup.y) && sup.y >= feet - this.snapDistance(deltaTime)) {
+      pos.y = sup.y + half
+      v.y = 0
+      // Only discontinuities (step up / down) are eased visually; slopes are not
+      this.stepSmoothOffset -= pos.y - expectedY
+      this.groundNormal.copy(sup.normal)
+      this.groundKind = sup.kind
+      this.state.onGround = true
+    } else {
+      // Walked off an edge: keep height, gravity takes over next frame
+      this.groundNormal.set(0, 1, 0)
+      this.state.onGround = false
+    }
+  }
+
+  /** Airborne movement on the world path: gravity, capsule push-out with slide, landing. */
+  private fallWorld(deltaTime: number): void {
     const v = this.state.velocity
     const pos = this.state.position
     const half = this.config.height * 0.5
 
-    if (!this.state.onGround) {
-      v.y -= this.config.gravity * this.abilityMods.gravityScale * deltaTime
-      if (v.y < -this.abilityMods.maxFallSpeed) v.y = -this.abilityMods.maxFallSpeed
-      v.x *= this.config.airResistance
-      v.z *= this.config.airResistance
-    }
+    v.y -= this.config.gravity * this.abilityMods.gravityScale * deltaTime
+    if (v.y < -this.abilityMods.maxFallSpeed) v.y = -this.abilityMods.maxFallSpeed
+    v.x *= this.config.airResistance
+    v.z *= this.config.airResistance
 
     this._tempNewPosition.copy(pos).addScaledVector(v, deltaTime)
     const collision = this.collisionSystem.checkCollision('player', this._tempNewPosition)
@@ -1506,20 +1707,23 @@ export class PlayerController {
     }
     if (!wallHit) this.decayPush(deltaTime)
 
-    // Ground: highest walkable surface within one step above the feet
+    // Landing: any part of the footprint within groundCheckDistance (an edge counts)
     const feet = pos.y - half
-    const ground = this.collisionSystem.getGroundHeight(pos.x, pos.z, feet + this.config.maxStepHeight)
-    const gap = feet - ground
-    const grounded = v.y <= 0.5 && gap <= this.config.groundCheckDistance
-    this.stepSmoothOffset *= Math.exp(-deltaTime / 0.08)
+    const hs = Math.hypot(v.x, v.z)
+    const dx = hs > 1e-4 ? v.x / hs : 0
+    const dz = hs > 1e-4 ? v.z / hs : 1
+    const sup = this.footprintSupport(pos.x, pos.z, feet + this.config.maxStepHeight, dx, dz)
+    const gap = feet - sup.y
+    const grounded = v.y <= 0.5 && Number.isFinite(sup.y) && gap <= this.config.groundCheckDistance
     if (grounded) {
-      const lift = ground - feet
-      if (lift > 0.02 && lift <= this.config.maxStepHeight) this.stepSmoothOffset -= lift
-      pos.y = ground + half
+      pos.y = sup.y + half
       if (v.y < 0) v.y = 0
+      this.groundNormal.copy(sup.normal)
+      this.groundKind = sup.kind
+    } else {
+      this.groundNormal.set(0, 1, 0)
     }
     this.state.onGround = grounded
-    this.collisionVolume.position.copy(pos)
   }
 
   // ==========================================================================
@@ -1699,7 +1903,7 @@ export class PlayerController {
       const facingDir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw))
       const feetY = this.state.position.y - this.config.height * 0.5
       const playerFeet = new THREE.Vector3(this.state.position.x, feetY, this.state.position.z)
-      const canClimb = this.climbSystem.checkClimbable(playerFeet, facingDir, this.config.radius, this.config.height)
+      const canClimb = this.climbSystem.checkClimbable(playerFeet, facingDir, this.config.radius, this.config.height, this.config.maxStepHeight)
       this.climbHintEl.style.display = canClimb ? 'block' : 'none'
     } else if (this.climbHintEl) {
       this.climbHintEl.style.display = 'none'
@@ -1760,7 +1964,10 @@ export class PlayerController {
 
   private updateCamera(deltaTime: number): void {
     // Update camera position through camera manager
-    this.cameraManager.setPlayerPosition(this.state.position)
+    // Follow the smoothed body height so stairs don't jolt the camera
+    this._camPos.copy(this.state.position)
+    this._camPos.y += this.stepSmoothOffset
+    this.cameraManager.setPlayerPosition(this._camPos)
 
     const usingTouchLook = this.touchState.activeLookTouch !== null
 
@@ -1816,6 +2023,10 @@ export class PlayerController {
   public setPosition(position: THREE.Vector3): void {
     this.state.position.copy(position)
     this.state.velocity.set(0, 0, 0)
+    this.stepSmoothOffset = 0
+    this.stepSmoothVel = 0
+    this.airTime = 0
+    this.sinceLaunch = Infinity
     this.state.isMoving = false
     this.state.isRunning = false
     this.collisionVolume.position.copy(position)
@@ -1864,6 +2075,41 @@ export class PlayerController {
 
   public isOnGround(): boolean {
     return this.state.onGround
+  }
+
+  /**
+   * Grounded for animation / IK purposes: true while on the ground and for a
+   * short grace (coyote) time after leaving it, unless the player was launched.
+   */
+  public getLocomotionGrounded(): boolean {
+    if (this.state.isSwimming) return false
+    if (this.state.onGround) return true
+    if (this.sinceLaunch < this.airTime + 1e-3) return false
+    return this.airTime < this.groundGraceTime
+  }
+
+  /** Seconds since the capsule left the ground (0 while grounded). */
+  public getAirTime(): number {
+    return this.airTime
+  }
+
+  /** True shortly after an auto-jump / climb impulse. */
+  public wasLaunchedRecently(window = 0.5): boolean {
+    return this.sinceLaunch < window
+  }
+
+  /** Visual body height offset (stair smoothing), added to the mesh and camera Y. */
+  public getStepSmoothOffset(): number {
+    return this.stepSmoothOffset
+  }
+
+  /** Last ground normal under the player (up when airborne). */
+  public getGroundNormal(): THREE.Vector3 {
+    return this.groundNormal
+  }
+
+  public getGroundKind(): string {
+    return this.groundKind
   }
 
   public isMoving(): boolean {
@@ -1989,6 +2235,7 @@ export class PlayerController {
       facingDir,
       this.config.radius,
       this.config.height,
+      this.config.maxStepHeight,
     )
     if (!climbInfo) return
 
@@ -2004,6 +2251,7 @@ export class PlayerController {
     this.state.onGround = false
     this.state.canJump = false
     this.climbConsumedThisPress = true
+    this.markLaunched()
   }
 
   public setForcedFacingTarget(target: THREE.Vector3): void {

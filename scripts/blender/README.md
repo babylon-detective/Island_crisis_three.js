@@ -52,6 +52,25 @@ runtime `CollisionWorld` (`src/systems/collision/`).
 | `review_colliders.py` | Selects `review`/`orphan` proxies. `--arg accept=selected\|all` marks them reviewed. |
 | `tag_selected.py` | Per-object overrides: `--arg kind=rock --arg fit=convex --arg tags=climbable`, `--arg skip=1`, `--arg clear=1`. |
 | `export_level.py` | Validates, then writes `level_01.glb` with the .blend's stored glTF settings. |
+| `generate_terrain.py` | Rebuilds the single all-quad `Terrain` (land, beaches, seabed) from the old blocks (`Landscape`, `Landscape.001`, `Central Plane`, kept hidden in `HIDDEN` as the height reference). Pins the ground under floors, tiles, trees and rocks. `--arg seed=` / `hills=` / `grid=`. Writes `level_01.pre-terrain.blend` first (`--arg backup=0` skips it). Run `sync_colliders.py` afterwards. |
+| `build_tower.py` | Builds the cyberpunk-Islamic tower on the original footprint and floor heights (read from `ORIG_*`). It has an open arcade at beach level; three floors of pointed-arch windows with lattice screens, ablaq arches and alfiz frames; the east portal; a muqarnas cornice; a merlon parapet; and an octagonal roof kiosk with a teal dome. A spiral stair (0.19 m rise) climbs from the beach floor through square stairwells to the kiosk. The output is the `Tower_*` objects. Writes `.pre-tower.blend`. |
+| `build_pavilion.py` | Rebuilds the Pavilion as a hexagonal domed kiosk (`Pavilion_*`) on its original centre, radius and eave height. Writes `.pre-pavilion.blend`. |
+| `rebuild_stairs.py` | Rebuilds the outdoor east `Stairs` at character scale (≈0.19 m rise, 0.30 m tread, mid landing, parapets) from the terrain up to the floor-1 portal. It uses the tower's style: stone, teal risers, ridged coping, a thin neon line. Re-run `generate_terrain.py` after it. |
+| `build_forests.py` | Builds the `TPL_Tree_Leafy` / `TPL_Tree_Bare` templates (decimated, `_SWAY` data) and the `Forest_Leafy` / `Forest_Bare` instances: originals kept in place, plus scattered new trees (`--arg leafy=` / `bare=` / `seed=`). |
+
+Originals replaced by these scripts are kept in `HIDDEN` as `ORIG_<name>`, and they are what a re-run reads.
+
+**Building style:** the materials are defined in `lib/ic_geo/islamic.py` and created when missing: `Stone`,
+`Stone_Dark`, `Tile_Teal`, `Metal_Dark`, `Gold`, and the emissive `Neon_Cyan` / `Neon_Magenta` at strength 1.
+The game has no bloom, so keep the neon subtle. Each generated object holds loose parts that make sensible
+`islands_box` colliders: an arch head starts at its springing line, so the opening below it stays walkable.
+Pure ornament goes in `*_Trim`, and the neon in `*_Neon`. Neither gets a collider.
+Templates (`TPL_*`) sit in `HIDDEN` too. Instances are linked duplicates, so the GLB stores each tree
+mesh once.
+
+**Tree sway data:** `_SWAY` is a point float-vector attribute: x is the bend weight (0 at the base, 1 at
+the tips), y is the per-branch phase, and z is the leaf flutter flag. `export_level.py` exports it
+(`export_attributes`), and `src/systems/TreeSwaySystem.ts` animates it in game.
 
 `collider_rules.json` maps source names to `kind`, `fit` and `tags`. The first match
 wins, and an unmatched object is reported, never guessed.
@@ -87,8 +106,11 @@ only wireframes show, the viewport is probably in Local View; press Numpad `/` t
 Hand-made colliders go in any collection, named `COL_*`; tag them with `tag_selected.py
 --arg kind=wall --arg shape=box`.
 
-Proxies must stay **visible**, because the export uses `use_visible`. They display as
-wireframe and are hidden in renders. In the viewport, set Shading → Color → *Object*
+The export uses `use_visible`, so a hidden proxy is left out of the GLB. You can hide the
+`Colliders` collections with the eye icon while you work: `export_level.py` and
+`validate_colliders.py` show them for the duration and then restore your view. Proxies
+hidden one by one are a validation error. They display as wireframe and are hidden in
+renders. In the viewport, set Shading → Color → *Object*
 to see the colours by kind. The legacy `COL_Static` sits hidden in `HIDDEN`, so it is
 not exported.
 

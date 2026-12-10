@@ -69,6 +69,8 @@ import partyTrialsConfig from './config/party-trials.json'
 import { MoonPhaseHUD } from './systems/MoonPhaseHUD'
 import { ClimbSystem } from './systems/ClimbSystem'
 import { WaterSystem } from './systems/WaterSystem'
+import { TreeSwaySystem } from './systems/TreeSwaySystem'
+import { FootIKSystem } from './systems/FootIKSystem'
 import { SHADERS, ShaderPath, LIGHTING_VERTEX_CHUNK, LIGHTING_FRAGMENT_CHUNK } from './shaderImports'
 
 // TSL (Three Shader Language) - works with both WebGL and WebGPU!
@@ -385,6 +387,11 @@ class OceanLODSystem {
 
   public setWindStrength(strength: number): void {
     this.oceanUniforms.uWindStrength.value = strength
+  }
+
+  /** Shared wind direction (x, z) uniform — trees sway along the same wind. */
+  public getWindDirectionUniform(): { value: THREE.Vector2 } {
+    return this.oceanUniforms.uWindDirection
   }
 
   public setWaterColors(shallow: THREE.Color, deep: THREE.Color): void {
@@ -903,6 +910,9 @@ const Easing = {
 // PLAYER DEFAULTS — single source of truth for player speed/physics
 // Change values here; they propagate to PlayerController, ParameterManager, & GUI.
 // ============================================================================
+/** Follower FSM states (createNPCStateMachineConfig) where foot IK applies. */
+const FOLLOWER_IK_STATES = new Set(['idle', 'walk', 'run'])
+
 const PLAYER_DEFAULTS = {
   height: 1.8,
   radius: 0.5,
@@ -913,6 +923,7 @@ const PLAYER_DEFAULTS = {
   jumpForce: 15.0,
   gravity: 8.0,
   groundCheckDistance: 0.1,
+  maxStepHeight: 0.45, // stairs are 0.19 m; anything taller is a wall or a climb
   friction: 0.8,
   airResistance: 0.95,
 } as const
@@ -968,6 +979,9 @@ class IntegratedThreeJSApp {
   private npcSystem: NPCSystem | null = null
   private npcAISystem: NPCAISystem | null = null
   private distanceLOD: DistanceLODSystem = new DistanceLODSystem()
+  private treeSway: TreeSwaySystem | null = null
+  /** Post-mixer foot placement on slopes / stairs (docs/FOOT_IK.md). */
+  private footIK: FootIKSystem | null = null
   private dialogueManager: DialogueManager | null = null
   private battleSystem: BattleSystem | null = null
   /** Ability system composition root (combat / field / shared). See docs/ABILITY_SYSTEM.md. */
@@ -1251,6 +1265,7 @@ class IntegratedThreeJSApp {
             // console.log('📷 Camera registered with ObjectManager for persistence')
     
     // Initialize ConsoleCommands with app reference
+    this.footIK = new FootIKSystem(this.collisionSystem, this.scene)
     this.consoleCommands = new ConsoleCommands({
       scene: this.scene,
       camera: this.camera,
@@ -1267,7 +1282,8 @@ class IntegratedThreeJSApp {
       deviceType: this.deviceType,
       inputMethods: this.inputMethods,
       parameterManager: this.parameterManager,
-      parameterGUI: this.parameterGUI
+      parameterGUI: this.parameterGUI,
+      footIK: this.footIK,
     })
     
     // Register global console commands
@@ -1338,6 +1354,36 @@ class IntegratedThreeJSApp {
   }
 
   /**
+   * Keep foot IK registered for following party members only. Cheap per frame:
+   * the IK map changes only when membership or an ally's model changes.
+   */
+  private syncPartyFootIK(): void {
+    const ik = this.footIK
+    if (!ik || !this.npcSystem) return
+    for (const id of ALLY_IDS) {
+      const npcId = ALLY_DEFS[id].npcId
+      const npc = this.npcSystem.getNPC(npcId)
+      const want = !!npc && this.partyRoster.isFollowing(id)
+      if (!want) {
+        if (ik.has(npcId)) ik.unregister(npcId)
+        continue
+      }
+      if (ik.getRoot(npcId) === npc!.model || this.footIKSkipped.has(npcId)) continue
+      ik.unregister(npcId)
+      if (!ik.register(npcId, npc!.model, () => {
+        const n = this.npcSystem?.getNPC(npcId)
+        if (!n || n.state === 'dead' || n.animParams.isSwimming || !n.animParams.isGrounded) return false
+        if (this.battleSystem?.isBattleActive() ?? false) return false
+        return FOLLOWER_IK_STATES.has(n.stateMachine?.getCurrentState() ?? '')
+      })) {
+        // No UAL legs: remember the miss so we don't retry every frame
+        this.footIKSkipped.add(npcId)
+      }
+    }
+  }
+  private readonly footIKSkipped = new Set<string>()
+
+  /**
    * Bind the character animation system to a player model.
    */
   private async setupPlayerAnimations(playerModel: THREE.Object3D): Promise<void> {
@@ -1378,6 +1424,14 @@ class IntegratedThreeJSApp {
           }
         }
       )
+
+      // Foot IK: plant feet on stairs / slopes during grounded locomotion
+      const IK_STATES = new Set(['idle', 'walk', 'run', 'sprint', 'walk_backward', 'run_backward', 'strafe_left', 'strafe_right', 'push', 'land'])
+      this.footIK?.unregister('player')
+      this.footIK?.register('player', playerModel, () =>
+        this.playerController.getLocomotionGrounded() &&
+        !(this.battleSystem?.isBattleActive() ?? false) &&
+        IK_STATES.has(this.playerAnimStateMachine?.getCurrentState() ?? ''))
 
       console.log('✅ Player character animation system ready (press ` to open animation browser)')
     } catch (error) {
@@ -2241,7 +2295,11 @@ class IntegratedThreeJSApp {
   private getPlayerAnimParams(): AnimStateParams {
     const velocity = this.playerController.getVelocity()
     const speed = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z)
-    const isGrounded = this.playerController.isOnGround()
+    // Coyote-time grounded: one-frame airborne blips on stairs / slope crests
+    // must not break walk/run or start the jump/fall chain.
+    const isGrounded = this.playerController.getLocomotionGrounded()
+    const airTime = this.playerController.getAirTime()
+    const launched = this.playerController.wasLaunchedRecently()
     const isMoving = this.playerController.isMoving()
     const isRunning = this.playerController.isRunning()
     const isSprinting = this.playerController.isSprinting()
@@ -2250,8 +2308,8 @@ class IntegratedThreeJSApp {
     return {
       speed,
       isGrounded,
-      isJumping: velocity.y > 2.0 && !isGrounded && !isSwimming,
-      isFalling: velocity.y < -3.0 && !isGrounded && !isSwimming,
+      isJumping: launched && velocity.y > 0 && !isGrounded && !isSwimming,
+      isFalling: velocity.y < -3.0 && airTime > 0.2 && !isGrounded && !isSwimming,
       isSwimming,
       isPushing: this.playerController.isPushing(),
       isRunning: isRunning && isMoving && !isSprinting,
@@ -2687,6 +2745,11 @@ class IntegratedThreeJSApp {
       console.log(`📷 Registered ${allLevelMeshes.length} level meshes for camera collision`)
     }
 
+    // Wind sway for trees carrying _sway data (before DistanceLOD snapshots materials)
+    this.treeSway = new TreeSwaySystem(this.oceanLODSystem?.getWindDirectionUniform())
+    const swaying = this.treeSway.registerLevel(visibleMeshes)
+    if (swaying) console.log(`🌳 Tree sway enabled on ${swaying} meshes`)
+
     // Register visible level meshes with distance LOD system
     for (const mesh of visibleMeshes) {
       this.distanceLOD.registerLevelMesh(mesh)
@@ -2762,7 +2825,9 @@ class IntegratedThreeJSApp {
       skySystem: this.sky,
       lightingSystem: null, // Will be set after lighting is created
       cameraManager: this.cameraManager,
-      playerController: this.playerController
+      playerController: this.playerController,
+      treeSwaySystem: this.treeSway,
+      footIKSystem: this.footIK,
     })
     
     // Update all systems with current parameter values
@@ -4283,6 +4348,9 @@ void main() {
       }
 
       this.characterAnimationSystem.update(deltaTime)
+      // Foot IK edits the freshly sampled pose (must run after the mixer)
+      this.syncPartyFootIK()
+      this.footIK?.update(deltaTime)
 
       // Update animation-synced battle sequencer (polls mixer time, fires camera cuts)
       this.battleAnimSync?.update(deltaTime)
@@ -4305,12 +4373,7 @@ void main() {
           
           // Add type-specific amplitude variations
           if (mesh.material.uniforms.uAmplitude) {
-            if (managedObject.id.startsWith('animated-')) {
-              const variation = Math.sin(currentTime * 0.0003 + mesh.position.x) * 0.05
-              mesh.material.uniforms.uAmplitude.value = 0.2 + variation
-            } else if (managedObject.id === 'shader-plane') {
-              mesh.material.uniforms.uAmplitude.value = 0.2 + Math.sin(currentTime * 0.0005) * 0.1
-            } else if (managedObject.id === 'hologram') {
+            if (managedObject.id === 'hologram') {
               mesh.material.uniforms.uAmplitude.value = 0.15 + Math.sin(currentTime * 0.0008) * 0.05
             }
           }
@@ -4321,6 +4384,8 @@ void main() {
       if (this.oceanLODSystem) {
         this.oceanLODSystem.update(currentTime)
       }
+
+      this.treeSway?.update(currentTime)
 
       // Update land system
       if (this.landSystem) {

@@ -3,6 +3,14 @@ import { logger, LogModule } from './Logger'
 import { HeightmapCollider } from './HeightmapCollider'
 import { CollisionWorld } from './collision/CollisionWorld'
 
+/** Ground under a point: height, up-facing normal and collider kind. */
+export interface GroundSample {
+  y: number
+  normal: THREE.Vector3
+  /** EnvKind of the proxy hit ('stair', 'ramp', 'terrain' …), 'platform' for boxes, 'water' for the ocean floor. */
+  kind: string
+}
+
 export interface CollisionVolume {
   type: 'box' | 'sphere' | 'capsule'
   position: THREE.Vector3
@@ -1053,19 +1061,77 @@ export class CollisionSystem {
    * the top-most surface, like the legacy heightmap.
    */
   private getGroundHeightWorld(x: number, z: number, fromY: number): number {
+    return this.groundHitWorld(x, z, fromY, false)
+  }
+
+  /**
+   * Ground surface under (x, z) at or below fromY, with its normal and the
+   * collider kind (stair / ramp / terrain …). Same sources and max as
+   * getGroundHeight. Returns a shared object — copy what you need. Null when
+   * there is no ground at all (open sea with the ocean floor disabled).
+   */
+  public getGroundHit(x: number, z: number, fromY?: number): GroundSample | null {
+    const from = fromY ?? Infinity
+    if (this.world) {
+      const y = this.groundHitWorld(x, z, from, true)
+      return Number.isFinite(y) ? this._groundSample : null
+    }
+    const y = this.getGroundHeightOptimized(x, z)
+    if (!Number.isFinite(y)) return null
+    // Heightmap path: estimate the normal by central differences
+    const e = 0.25
+    const hx0 = this.getGroundHeightOptimized(x - e, z), hx1 = this.getGroundHeightOptimized(x + e, z)
+    const hz0 = this.getGroundHeightOptimized(x, z - e), hz1 = this.getGroundHeightOptimized(x, z + e)
+    const s = this._groundSample
+    s.y = y
+    s.kind = 'terrain'
+    if ([hx0, hx1, hz0, hz1].every(Number.isFinite)) {
+      s.normal.set(-(hx1 - hx0) / (2 * e), 1, -(hz1 - hz0) / (2 * e)).normalize()
+    } else {
+      s.normal.set(0, 1, 0)
+    }
+    return s
+  }
+
+  private readonly _groundSample: GroundSample = { y: 0, normal: new THREE.Vector3(0, 1, 0), kind: 'terrain' }
+
+  private groundHitWorld(x: number, z: number, fromY: number, fill: boolean): number {
     let best = this.oceanFloorActive ? this.oceanFloorY : -Infinity
+    let kind: string = 'water'
+    const s = this._groundSample
+    if (fill) s.normal.set(0, 1, 0)
     const hit = this.world!.probeGround(x, z, fromY)
-    if (hit && hit.y > best) best = hit.y
+    if (hit && hit.y > best) {
+      best = hit.y
+      kind = hit.element?.kind ?? 'terrain'
+      if (fill) s.normal.copy(hit.normal)
+    }
 
     for (const hm of this.heightmaps) {
       const h = hm.getHeight(x, z)
-      if (h !== null && h <= fromY && h > best) best = h
+      if (h !== null && h <= fromY && h > best) {
+        best = h
+        kind = 'terrain'
+        if (fill) {
+          // Baked terrain has no normals: central differences
+          const e = 0.25
+          const hx0 = hm.getHeight(x - e, z), hx1 = hm.getHeight(x + e, z)
+          const hz0 = hm.getHeight(x, z - e), hz1 = hm.getHeight(x, z + e)
+          if (hx0 !== null && hx1 !== null && hz0 !== null && hz1 !== null) {
+            s.normal.set(-(hx1 - hx0) / (2 * e), 1, -(hz1 - hz0) / (2 * e)).normalize()
+          } else {
+            s.normal.set(0, 1, 0)
+          }
+        }
+      }
     }
     for (const wall of this.wallColliders) {
       if (!wall.walkable) continue
       const b = wall.box
       if (x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z && b.max.y <= fromY && b.max.y > best) {
         best = b.max.y
+        kind = 'platform'
+        if (fill) s.normal.set(0, 1, 0)
       }
     }
     // Extra land meshes (debug climb cubes etc.) — cast down from fromY
@@ -1075,11 +1141,21 @@ export class CollisionSystem {
       this.tempVector2.set(0, -1, 0)
       this.raycaster.set(this.tempVector, this.tempVector2)
       for (const i of this.raycaster.intersectObjects(this.landMeshObjects, true)) {
-        if (i.point.y > best) best = i.point.y
+        if (i.point.y > best) {
+          best = i.point.y
+          kind = 'platform'
+          if (fill) {
+            if (i.face) s.normal.copy(i.face.normal).transformDirection(i.object.matrixWorld)
+            else s.normal.set(0, 1, 0)
+            if (s.normal.y < 0) s.normal.negate()
+          }
+        }
         break
       }
     }
-    return best + this.groundHeightOffset
+    const y = best + this.groundHeightOffset
+    if (fill) { s.y = y; s.kind = kind }
+    return y
   }
 
   /**

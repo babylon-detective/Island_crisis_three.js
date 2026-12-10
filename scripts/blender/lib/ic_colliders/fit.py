@@ -242,6 +242,20 @@ def fit(obj, rule: dict) -> list[Part]:
     elif fit_name == "cylinder":
         parts = [cylinder_from_points(S, rule.get("segments", 12))]
 
+    elif fit_name == "islands_cylinder":
+        # One cylinder per loose part at least min_height tall (merged columns);
+        # shorter parts (plinths, caps) get boxes.
+        min_h = rule.get("min_height", 1.0)
+        for idx in islands(obj):
+            pts = S[idx]
+            ext = pts.max(0) - pts.min(0)
+            if ext.max() < rule.get("min_size", 0.15):
+                continue
+            if ext[2] >= min_h:
+                parts.append(cylinder_from_points(pts, rule.get("segments", 12)))
+            else:
+                parts.append(box_from_points(pts, False, rule.get("min_thickness", 0.1)))
+
     elif fit_name == "convex":
         parts = [convex_hull(S, rule.get("max_faces", 64))]
 
@@ -267,7 +281,9 @@ def fit(obj, rule: dict) -> list[Part]:
 def _trunks(obj, S: np.ndarray, rule: dict) -> list[Part]:
     """Capsules around tree trunks.
 
-    mode "single": the island with the lowest base is the trunk (one tree per object).
+    mode "single":  the island with the lowest base is the trunk (one tree per object).
+    mode "tallest": the tallest island is the trunk (one tree per object, leaves included).
+    mode "rooted":  every tall island starting at the root is a trunk (a clump of trunks).
     mode "tall":   every island at least min_island_height tall is a trunk (a forest mesh).
     """
     mode = rule.get("mode", "single")
@@ -277,8 +293,21 @@ def _trunks(obj, S: np.ndarray, rule: dict) -> list[Part]:
     comps = [S[idx] for idx in islands(obj)]
     if mode == "single":
         comps = [min(comps, key=lambda c: c[:, 2].min())]
+    elif mode == "tallest":
+        # bark + leaves in one mesh: leaves can hang below the trunk base
+        comps = [max(comps, key=lambda c: c[:, 2].max() - c[:, 2].min())]
+    elif mode == "rooted":
+        # clumps: every part that starts at the root (within root_frac of the height)
+        # and is reasonably tall is a trunk; branches start higher up
+        z_all = min(c[:, 2].min() for c in comps)
+        H = max(c[:, 2].max() for c in comps) - z_all
+        tol = rule.get("root_frac", 0.05) * H
+        comps = [c for c in comps if c[:, 2].min() <= z_all + tol and np.ptp(c[:, 2]) >= 0.3 * H]
     else:
-        h_min = rule.get("min_island_height", 15.0)
+        if "min_island_frac" in rule:   # scale-independent: parts nearly as tall as the tallest
+            h_min = rule["min_island_frac"] * max(np.ptp(c[:, 2]) for c in comps)
+        else:
+            h_min = rule.get("min_island_height", 15.0)
         comps = [c for c in comps if c[:, 2].max() - c[:, 2].min() >= h_min]
 
     parts = []
@@ -288,6 +317,9 @@ def _trunks(obj, S: np.ndarray, rule: dict) -> list[Part]:
         seg = c[c[:, 2] <= z0 + h]
         lo = seg[seg[:, 2] <= z0 + 0.25 * h]
         hi = seg[seg[:, 2] >= z0 + 0.75 * h]
+        if len(hi) == 0:    # low-poly trunk: no verts in the top band, use the nearest ones
+            hi = c[np.argsort(np.abs(c[:, 2] - (z0 + h)))[:6]]
+            seg = np.concatenate([seg, hi])
         if len(lo) == 0 or len(hi) == 0:
             continue
         c0, c1 = lo[:, :2].mean(0), hi[:, :2].mean(0)

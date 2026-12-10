@@ -13,6 +13,8 @@ export interface SystemIntegration {
   lightingSystem?: any
   cameraManager?: any
   playerController?: any
+  treeSwaySystem?: any
+  footIKSystem?: any
 }
 
 export class ParameterIntegration {
@@ -125,6 +127,14 @@ export class ParameterIntegration {
   }
 
   private updateLandParameter(parameterId: string, value: any): void {
+    // Tree sway lives with the land tunables but is its own system
+    if (parameterId === 'treeSway' || parameterId === 'leafFlutter') {
+      const sway = this.systems.treeSwaySystem
+      if (!sway) return
+      if (parameterId === 'treeSway') sway.setStrength(value)
+      else sway.setFlutter(value)
+      return
+    }
     if (!this.systems.landSystem) {
       logger.warn(LogModule.SYSTEM, 'Land system not available for parameter update')
       return
@@ -321,6 +331,30 @@ export class ParameterIntegration {
           config[parameterId] = value
           this.systems.playerController.updateConfig(config)
           break
+        case 'maxStepHeight':
+          this.systems.playerController.updateConfig({ maxStepHeight: value })
+          break
+        case 'snapDistanceExtra':
+          this.systems.playerController.snapDistanceExtra = value
+          break
+        case 'ledgeMinDrop':
+          this.systems.playerController.ledgeMinDrop = value
+          break
+        case 'stepSmoothTime':
+          this.systems.playerController.stepSmoothTime = value
+          break
+        case 'footIKEnabled':
+        case 'footIKPelvisMaxDrop':
+        case 'footIKPlantHeight':
+        case 'footIKAlignMaxDeg':
+        case 'footIKPelvisSmoothing': {
+          const ik = this.systems.footIKSystem
+          if (!ik) break
+          const key = { footIKEnabled: 'enabled', footIKPelvisMaxDrop: 'pelvisMaxDrop', footIKPlantHeight: 'plantHeight',
+            footIKAlignMaxDeg: 'footAlignMaxDeg', footIKPelvisSmoothing: 'pelvisSmoothing' }[parameterId] as string
+          ik.settings[key] = value
+          break
+        }
         default:
           logger.debug(LogModule.SYSTEM, `Player parameter ${parameterId} not handled`)
       }

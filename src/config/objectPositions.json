@@ -1,27 +1,6 @@
 {
-  "shader-plane": {
-    "position": [3, 0, 0],
-    "rotation": [0, 0, 0]
-  },
   "hologram": {
     "position": [6, 0, 0],
     "rotation": [0, 0, 0]
-  },
-  "animated-0": {
-    "position": [-4.5, 1, 0],
-    "rotation": [0, 0, 0]
-  },
-  "animated-1": {
-    "position": [-1.5, 1, 0],
-    "rotation": [0, 0, 0]
-  },
-  "animated-2": {
-    "position": [1.5, 1, 0],
-    "rotation": [0, 0, 0]
-  },
-  "animated-3": {
-    "position": [4.5, 1, 0],
-    "rotation": [0, 0, 0]
   }
 }
-

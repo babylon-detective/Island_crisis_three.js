@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 KINDS = {"terrain", "floor", "platform", "roof", "stair", "ramp", "wall", "pillar", "rock", "prop", "trunk"}
-FITS = {"aabb", "box", "islands_box", "cylinder", "convex", "copy", "decimate", "trunks", "skip"}
+FITS = {"aabb", "box", "islands_box", "islands_cylinder", "cylinder", "convex", "copy", "decimate", "trunks", "skip"}
 
 # Per-object overrides a designer can set as custom properties on the *source* object.
 OVERRIDE_KEYS = {"ic_kind": "kind", "ic_fit": "fit", "ic_surface": "surface"}

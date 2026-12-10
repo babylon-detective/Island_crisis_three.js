@@ -79,7 +79,9 @@ export const DEFAULT_PARAMETER_SETS: Record<ParameterCategory, ParameterSet> = {
       { id: 'moisture', category: 'land', type: 'number', min: 0, max: 1, step: 0.01, defaultValue: 0.3, currentValue: 0.3, description: 'Moisture level' },
       { id: 'islandRadius', category: 'land', type: 'number', min: 5, max: 150, step: 1, defaultValue: 35.0, currentValue: 35.0, description: 'Island radius', unit: 'units' },
       { id: 'coastSmoothness', category: 'land', type: 'number', min: 1, max: 30, step: 0.5, defaultValue: 8.0, currentValue: 8.0, description: 'Coast smoothness' },
-      { id: 'seaLevel', category: 'land', type: 'number', min: -15, max: 2, step: 0.1, defaultValue: -4.0, currentValue: -4.0, description: 'Sea level', unit: 'units' }
+      { id: 'seaLevel', category: 'land', type: 'number', min: -15, max: 2, step: 0.1, defaultValue: -4.0, currentValue: -4.0, description: 'Sea level', unit: 'units' },
+      { id: 'treeSway', category: 'land', type: 'number', min: 0, max: 4, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Tree sway strength (wind bend)' },
+      { id: 'leafFlutter', category: 'land', type: 'number', min: 0, max: 4, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Leaf flutter' }
     ]
   },
 
@@ -145,7 +147,18 @@ export const DEFAULT_PARAMETER_SETS: Record<ParameterCategory, ParameterSet> = {
       { id: 'radius', category: 'player', type: 'number', min: 0.1, max: 2, step: 0.1, defaultValue: 0.5, currentValue: 0.5, description: 'Player radius', unit: 'units' },
       { id: 'height', category: 'player', type: 'number', min: 1, max: 3, step: 0.1, defaultValue: 1.8, currentValue: 1.8, description: 'Player height', unit: 'units' },
       { id: 'friction', category: 'player', type: 'number', min: 0.1, max: 1, step: 0.05, defaultValue: 0.8, currentValue: 0.8, description: 'Ground friction' },
-      { id: 'airResistance', category: 'player', type: 'number', min: 0.5, max: 1, step: 0.01, defaultValue: 0.95, currentValue: 0.95, description: 'Air resistance' }
+      { id: 'airResistance', category: 'player', type: 'number', min: 0.5, max: 1, step: 0.01, defaultValue: 0.95, currentValue: 0.95, description: 'Air resistance' },
+      // Grounding on slopes / stairs (PlayerController)
+      { id: 'maxStepHeight', category: 'player', type: 'number', min: 0.1, max: 1, step: 0.05, defaultValue: 0.45, currentValue: 0.45, description: 'Max step-up height (taller = wall / climb)', unit: 'm' },
+      { id: 'snapDistanceExtra', category: 'player', type: 'number', min: 0, max: 0.5, step: 0.01, defaultValue: 0.1, currentValue: 0.1, description: 'Extra snap-down reach beyond step height', unit: 'm' },
+      { id: 'ledgeMinDrop', category: 'player', type: 'number', min: 0.5, max: 5, step: 0.1, defaultValue: 1.0, currentValue: 1.0, description: 'Auto-jump: minimum ledge drop', unit: 'm' },
+      { id: 'stepSmoothTime', category: 'player', type: 'number', min: 0.01, max: 0.4, step: 0.01, defaultValue: 0.1, currentValue: 0.1, description: 'Visual step smoothing time', unit: 's' },
+      // Foot IK (FootIKSystem)
+      { id: 'footIKEnabled', category: 'player', type: 'boolean', defaultValue: true, currentValue: true, description: 'Foot IK on slopes / stairs' },
+      { id: 'footIKPelvisMaxDrop', category: 'player', type: 'number', min: 0, max: 0.6, step: 0.01, defaultValue: 0.35, currentValue: 0.35, description: 'Foot IK max pelvis drop', unit: 'm' },
+      { id: 'footIKPlantHeight', category: 'player', type: 'number', min: 0.02, max: 0.4, step: 0.01, defaultValue: 0.12, currentValue: 0.12, description: 'Foot IK swing threshold (foot height)', unit: 'm' },
+      { id: 'footIKAlignMaxDeg', category: 'player', type: 'number', min: 0, max: 45, step: 1, defaultValue: 30, currentValue: 30, description: 'Foot IK max foot tilt to ground', unit: 'degrees' },
+      { id: 'footIKPelvisSmoothing', category: 'player', type: 'number', min: 0.01, max: 0.4, step: 0.01, defaultValue: 0.08, currentValue: 0.08, description: 'Foot IK pelvis smoothing time', unit: 's' }
     ]
   },
 

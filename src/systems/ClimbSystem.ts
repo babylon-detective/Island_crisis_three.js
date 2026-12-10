@@ -59,6 +59,7 @@ export class ClimbSystem {
    * @param facingDir   Horizontal unit vector the player is currently facing.
    * @param playerRadius  Capsule radius (used for proximity detection).
    * @param playerHeight  Capsule height (1.8 m for default character).
+   * @param maxStepHeight  Anything this low is simply stepped onto, never climbed.
    *
    * @returns ClimbInfo if a climbable edge is found, null otherwise.
    */
@@ -67,6 +68,7 @@ export class ClimbSystem {
     facingDir: THREE.Vector3,
     playerRadius: number,
     playerHeight: number,
+    maxStepHeight: number = 0.25,
   ): ClimbInfo | null {
     // Probe distance: just beyond the player's radius so they must be touching
     const REACH = playerRadius + 0.55
@@ -102,8 +104,8 @@ export class ClimbSystem {
 
       if (!midHits && !highHits) continue
 
-      // The box top must be ABOVE the player's current feet (something to climb)
-      const minClimbHeight = playerFeet.y + 0.25
+      // The box top must be ABOVE a normal step (lower boxes are stepped onto)
+      const minClimbHeight = playerFeet.y + Math.max(0.25, maxStepHeight)
       if (topY <= minClimbHeight) continue
 
       // The box top must be within reach — no higher than 0.4 m above the head

@@ -535,18 +535,18 @@ registry (`src/shaderImports.ts`).
 
 | Shader | Vertex | Fragment | Used By |
 |--------|--------|----------|---------|
-| **Land** | `land-vertex.glsl` | `land-fragment.glsl` | Procedural terrain plane |
+| **Land** | `land-vertex.glsl` | `land-fragment.glsl` | Level materials named `Land` |
+| **Sand** | `sand-vertex.glsl` | `sand-fragment.glsl` | Level materials named `Sand` |
+| **Concrete** | `concrete-vertex.glsl` | `concrete-fragment.glsl` | Level materials named `Concrete` |
+| **Wood** | `wood-vertex.glsl` | `wood-fragment.glsl` | Level materials named `Wood` (tree sway patches it, see Tree sway) |
 | **Ocean** | `ocean-vertex.glsl` | `ocean-fragment.glsl` | Multi-LOD ocean surface |
 | **Character** | `default-character-vertex.glsl` | `default-character-fragment.glsl` | Player & NPC meshes |
-| **Lighting** | `default-light-vertex.glsl` | `default-light-fragment.glsl` | Default lit objects |
-| **Crystal** | `crystal-vertex.glsl` | `crystal-fragment.glsl` | Animated cylinders |
-| **Hologram** | `hologram-vertex.glsl` | `hologram-fragment.glsl` | Additive-blend icosahedra |
-| **Noise** | `noise-vertex.glsl` | `noise-fragment.glsl` | Noise-deformed boxes |
-| **Pulse** | `pulse-vertex.glsl` | `pulse-fragment.glsl` | Electric pulsing cones |
-| **Spiral** | `spiral-vertex.glsl` | `spiral-fragment.glsl` | Twisting spheres |
-| **Retro Post** | `retro-postprocess-vertex.glsl` | `retro-postprocess-fragment.glsl` | Full-screen post-process |
+| **Hologram** | `hologram-vertex.glsl` | `hologram-fragment.glsl` | The save Keeper's halo |
+| **Silhouette** | `silhouette-vertex.glsl` | `silhouette-fragment.glsl` | Distance LOD stand-ins |
 | **Title Screen** | `titlescreen-vertex.glsl` | `titlescreen-fragment.glsl` | Title screen effect |
-| **Generic** | `vertex.glsl` | `fragment.glsl` | Generic shader plane |
+
+The retro post-process (`RetroPostProcessingSystem`) and the battle VFX (`src/shaders/vfx/`) keep
+their shaders inline or in their own folder. Other level materials stay `MeshStandardMaterial`.
 
 ### Common Lighting Chunks
 
@@ -667,6 +667,8 @@ Type `help()` in the browser console to see the full list. Key commands:
 | `getPlayerStatus()` | Current position & state |
 | `togglePlayerDebug()` | Show/hide collision wireframe |
 | `setMeshGroundOffset(n)` | Runtime ground offset adjustment |
+| `footIKDebug(on)` | Show foot IK ground hits (green) and ankle targets (orange) |
+| `footIK(on)` | Toggle foot IK (A/B on slopes and stairs) |
 | `checkPlayerSpeeds()` | Report walk/run speed values |
 | `diagnosePlayerIssues()` | Automated player diagnostics |
 
@@ -789,7 +791,25 @@ hulls, simplified meshes). They are generated in Blender from `Land Elements` by
 `scripts/blender/environments/level_01/sync_colliders.py` and carry `ic_*` metadata.
 At runtime, `ObjectLoader` builds a `CollisionWorld` from them. Ground is probed from
 the player's feet plus `maxStepHeight`, so interiors and upper floors work. See
-`scripts/blender/README.md` for the edit → sync → export loop.
+`scripts/blender/README.md` for the edit → sync → export loop. The proxies are
+generated from both `Land Elements` and `Building`.
+
+## Foot IK and grounded locomotion
+
+On stairs and slopes the player stays grounded. That covers snap-down, moving
+along the slope plane, no launch off tread edges, and a smoothed visual and
+camera step. `FootIKSystem` then places the feet after the animation mixer:
+pelvis drop, two-bone leg IK and foot tilt. See `docs/FOOT_IK.md`.
+
+## Tree sway
+
+The trees in `level_01` are linked instances of two templates built by
+`scripts/blender/environments/level_01/build_forests.py`. Each template carries a
+`_SWAY` vertex attribute (bend weight, branch phase, leaf flutter flag). At runtime,
+`TreeSwaySystem` gives those meshes sway-enabled copies of their materials and a
+matching shadow depth material. The displacement follows the ocean's wind
+direction. Tune it under **Land** in the debug editor with `treeSway` and
+`leafFlutter`.
 
 ## Blender Scripts
 
