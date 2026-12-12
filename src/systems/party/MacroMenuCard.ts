@@ -2,8 +2,8 @@
  * MACRO card for the Deep Menu (I / gamepad Y / ≡).
  *
  * A macro is one round of commands for the whole party. In battle,
- * J / gamepad X / MCR runs one, and AUTO (I / gamepad Y) repeats the last
- * macro every round.
+ * J / gamepad X / AUT opens the Auto menu; its Macros entry repeats the chosen
+ * macro every round until L / B / right click stops it.
  *
  * Rows (▲▼ to move, confirm to change):
  *   MACRO   — which of the 4 macros you are editing
@@ -136,7 +136,7 @@ export function createMacroMenuCard(deps: MacroCardDeps): MenuCard {
           return `<div ${base}>${label('  TARGET')}${value(TARGET_RULE_LABEL[entryOf(row.member).target])}</div>`
       }
     })
-    const note = '<div style="font-size:11px;color:#888;letter-spacing:1px;margin:2px 0 6px;">One round of commands for the party · battle: MCR runs, AUTO repeats</div>'
+    const note = '<div style="font-size:11px;color:#888;letter-spacing:1px;margin:2px 0 6px;">One round of commands for the party · battle: AUT › Macros repeats it every round</div>'
     return note + rowHtml.slice(0, 2).join('') +
       '<div data-macro-scroll style="position:relative;overflow-y:auto;overflow-x:hidden;' +
         'max-height:max(132px,calc(100vh - 340px));max-height:max(132px,calc(100dvh - 340px));' +

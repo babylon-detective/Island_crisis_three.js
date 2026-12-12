@@ -98,6 +98,25 @@ export class LocalLightSystem {
     return a.intensity * mode * this.strength
   }
 
+  /**
+   * A temporary light (a burning tree, a spell) that competes for the pool like
+   * any lantern; removed by the returned function. Mode 'always' with no day dimming.
+   */
+  addTransient(position: THREE.Vector3, color: THREE.ColorRepresentation, intensity: number, range: number): () => void {
+    const anchor: LocalLightAnchor = {
+      id: `transient-${Math.random().toString(36).slice(2, 8)}`,
+      position: position.clone(), color: new THREE.Color(color), intensity, range, mode: 'always',
+    }
+    // anchorLevel() dims 'always' anchors by day; transients compensate
+    anchor.intensity = intensity
+    this.anchors.push(anchor)
+    this.frame = 6 // re-pick next update
+    return () => {
+      this.anchors = this.anchors.filter(a => a !== anchor)
+      this.frame = 6
+    }
+  }
+
   update(deltaTime: number, playerPos: THREE.Vector3): void {
     this.time += deltaTime
     // Re-pick the nearest anchors every 6 frames

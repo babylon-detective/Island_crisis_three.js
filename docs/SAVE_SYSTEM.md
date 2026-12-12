@@ -44,13 +44,15 @@ registerSaveParticipants()` and applied in this order:
 | `moon` | moon phase, steps, rotation, eclipse bookkeeping | new moon |
 | `party` | recruited allies, their HP / EP, following, **field leader** | nobody |
 | `field` | state of the party-trial puzzles (`trial-*` interactables) | trials re-spawned |
+| `env` | dead trees that were burnt (`env-Tree_Bare.*` ids) | every tree intact |
 | `keeper` | Keeper anchors visited, current anchor | nearest unlocked anchor |
-| `player` | position, facing, HP | island centre, full HP |
+| `player` | position, facing, HP | the tower ground floor, by the spiral stair (`NEW_GAME_SPAWN`), full HP |
 | `time` | playtime | 0 |
 
 Missing keys (an older save) fall back to that participant's `reset()`. Not in
-slots, on purpose: Loadout, macros, battle-action order, audio and debug
-settings. Those are preferences and stay global.
+slots, on purpose: Loadout, macros, the battle Replay plan, battle-action
+order, audio and debug settings. Those are preferences and stay global. Ice
+blocks frozen on water are temporary and are never saved.
 
 After any load or new journey, `main.ts` refreshes the ally and Keeper
 dialogues, the party followers, the leader looks and the camera. Allies that

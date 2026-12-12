@@ -124,6 +124,20 @@ export class DistanceLODSystem {
     })
   }
 
+  /**
+   * Swap the full-detail material of a registered mesh (a charred tree…), so
+   * the FULL tier restores the new one instead of the original.
+   */
+  replaceOriginalMaterial(mesh: THREE.Mesh, material: THREE.Material | THREE.Material[]): void {
+    for (const e of this.entries) {
+      if (!e.originalMaterials.has(mesh)) continue
+      e.originalMaterials.set(mesh, material)
+      if (e.currentTier === DistanceTier.FULL) mesh.material = material
+      return
+    }
+    mesh.material = material
+  }
+
   /** Remove a registered object (e.g. despawned NPC). Restores original mats. */
   unregister(object: THREE.Object3D): void {
     const idx = this.entries.findIndex(e => e.object === object)

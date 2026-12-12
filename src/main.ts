@@ -73,6 +73,8 @@ import { TreeSwaySystem } from './systems/TreeSwaySystem'
 import { FootIKSystem } from './systems/FootIKSystem'
 import { GodRaySystem } from './systems/GodRaySystem'
 import { LocalLightSystem } from './systems/LocalLightSystem'
+import { EnvironmentActables } from './systems/abilities/EnvironmentActables'
+import { FieldTargetMode } from './systems/abilities/FieldTargetMode'
 import { sceneLightUniforms, SCENE_LIGHT_UNIFORMS, CHAR_SUN_UNIFORMS } from './systems/SceneLighting'
 import { SHADERS, ShaderPath, LIGHTING_VERTEX_CHUNK, LIGHTING_FRAGMENT_CHUNK } from './shaderImports'
 
@@ -919,6 +921,13 @@ const Easing = {
 /** Follower FSM states (createNPCStateMachineConfig) where foot IK applies. */
 const FOLLOWER_IK_STATES = new Set(['idle', 'walk', 'run'])
 
+/**
+ * New-game spawn: Islamic tower ground floor, ~2 m in front of the spiral stair's
+ * first tread (tower centre ≈ (-44.45, -8.58); stair starts on the +x side and
+ * climbs toward −z). yaw π faces −z; camera yaw 0 sits behind the player.
+ */
+const NEW_GAME_SPAWN = { x: -40.95, z: -6.6, yaw: Math.PI, cameraYaw: 0, probeFromY: 1.0 }
+
 const PLAYER_DEFAULTS = {
   height: 1.8,
   radius: 0.5,
@@ -1062,6 +1071,12 @@ class IntegratedThreeJSApp {
     shadowExtent: 45,
     shadowDistance: 120,
   }
+  /** level_01.glb root (lantern anchors, actable trees). */
+  private levelRoot: THREE.Object3D | null = null
+  /** Level meshes field abilities act on (dead trees, water). */
+  private envActables: EnvironmentActables | null = null
+  /** Aim a field ability at chosen targets before casting. */
+  private fieldTargetMode: FieldTargetMode | null = null
   /** Indoor lanterns (LIGHT_* anchors in level_01.glb). */
   private localLights: LocalLightSystem | null = null
   /** Sun shafts through windows / canopy (shadow-map raymarch, ¼ res). */
@@ -1596,6 +1611,28 @@ class IntegratedThreeJSApp {
       this.abilityRuntime.setCastPresenter(this.castPresenter, this.vfxSystem)
       ;(window as any).vfx = this.vfxSystem
       ;(window as any).castPresenter = this.castPresenter
+
+      // Field target mode: aim abilities at interactables, dead trees and water
+      this.envActables = new EnvironmentActables(
+        this.abilityRuntime.field, this.collisionSystem, this.waterSystem, this.distanceLOD, this.localLights,
+      )
+      if (this.levelRoot) {
+        const n = this.envActables.registerLevel(this.levelRoot)
+        if (n) console.log(`🔥 ${n} dead trees can be set on fire`)
+      }
+      this.fieldTargetMode = new FieldTargetMode({
+        abilities: this.abilityRuntime.abilities,
+        runtime: this.abilityRuntime,
+        field: this.abilityRuntime.field,
+        env: this.envActables,
+        player: this.playerController,
+        vfx: this.vfxSystem,
+        camera: () => this.cameraManager.getCamera(),
+        canvas: this.renderer.domElement,
+        playSfx: id => this.soundSystem?.playUISfx(id),
+        onBack: () => this.inventoryDisplay?.open('navigation', undefined, { startTier: 'abilities' }),
+      })
+      this.inventoryDisplay.setFieldTargeter(id => this.fieldTargetMode?.begin(id) ?? false)
       this.menuSystem.addCard(createAbilitiesMenuCard(this.abilityRuntime.abilities), 2)
       // LOADOUT — choose Quick Menu (field) / battle ring contents and the equipped weapon
       this.menuSystem.addCard(createLoadoutMenuCard({
@@ -1942,6 +1979,13 @@ class IntegratedThreeJSApp {
       restore: d => { this.spawnPartyTrials(); field?.importStates((d as InteractableSpec[]) ?? []) },
       reset: () => this.spawnPartyTrials(),
     })
+    // Burnt dead trees stay burnt (docs/SAVE_SYSTEM.md)
+    save.register({
+      key: 'env',
+      capture: () => ({ burned: this.envActables?.burnedIds() ?? [] }),
+      restore: d => this.envActables?.applyBurned((d as { burned?: string[] } | null)?.burned ?? []),
+      reset: () => this.envActables?.applyBurned([]),
+    })
     save.register({
       key: 'keeper',
       capture: () => this.savePoints?.exportState() ?? null,
@@ -1961,9 +2005,18 @@ class IntegratedThreeJSApp {
         this.playerStats.setHP(Math.max(1, s.hp ?? this.playerStats.getMaxHP()))
       },
       reset: () => {
-        const g = this.findDryGround(0, 0)
-        this.playerController.setPosition(new THREE.Vector3(g.x, g.y + 0.95, g.z))
-        this.playerController.setFacingYaw(0)
+        // New game: on the tower's ground floor, facing the foot of the spiral stair.
+        // fromY keeps the query under the tower's floors and dome.
+        const sp = NEW_GAME_SPAWN
+        const floorY = this.collisionSystem.getGroundHeight(sp.x, sp.z, sp.probeFromY)
+        if (Number.isFinite(floorY) && floorY > -5 && floorY < sp.probeFromY) {
+          this.playerController.setPosition(new THREE.Vector3(sp.x, floorY + 0.95, sp.z))
+        } else {
+          const g = this.findDryGround(0, 0)
+          this.playerController.setPosition(new THREE.Vector3(g.x, g.y + 0.95, g.z))
+        }
+        this.playerController.setFacingYaw(sp.yaw)
+        this.cameraManager?.setThirdPersonYaw(sp.cameraYaw)
         this.playerStats.setHP(this.playerStats.getMaxHP())
       },
     })
@@ -2768,6 +2821,7 @@ class IntegratedThreeJSApp {
     progress('Loading level model...')
     const { levelRoot, collisionMeshes, visibleMeshes, waterMeshes, colliderWorld } = await ObjectLoader.loadLevelModel()
     this.localLights?.loadFromLevel(levelRoot)
+    this.levelRoot = levelRoot
 
     // Swimmable water: the open ocean plus any River/Water/Lake meshes in the level
     this.waterSystem.register({
@@ -3877,6 +3931,9 @@ void main() {
     document.addEventListener('visibilitychange', this.onVisibilityChange.bind(this))
     
     // Click handler for objects
+    // Mouse buttons mirror the keyboard: left = K (confirm / talk / pick up /
+    // advance / select), right = L (back / cancel / fight). See onCanvasMouseDown.
+    this.renderer.domElement.addEventListener('mousedown', this.onCanvasMouseDown.bind(this))
     this.renderer.domElement.addEventListener('click', this.onCanvasClick.bind(this))
     this.renderer.domElement.addEventListener('contextmenu', this.onCanvasContextMenu.bind(this))
     this.renderer.domElement.addEventListener('pointerdown', (event) => {
@@ -4089,13 +4146,54 @@ void main() {
     }
   }
 
-  private onCanvasClick(event: MouseEvent): void {
-    this.setActiveInputMode('mouse')
+  /**
+   * Press a key for a moment as if typed, so mouse buttons reach exactly the
+   * same consumers as the keyboard (window capture listeners of the ring, menus,
+   * pickers and target mode; PlayerController's held-key state for talk / pick
+   * up / battle confirm and fight).
+   */
+  private pressVirtualKey(code: 'KeyK' | 'KeyL'): void {
+    const key = code === 'KeyK' ? 'k' : 'l'
+    document.dispatchEvent(new KeyboardEvent('keydown', { code, key, bubbles: true, cancelable: true }))
+    window.setTimeout(() => {
+      document.dispatchEvent(new KeyboardEvent('keyup', { code, key, bubbles: true, cancelable: true }))
+    }, 90)
+  }
 
-    if (this.handleMouseNavigationAction('talk')) {
-      event.preventDefault()
+  /**
+   * Left click = everything K does; right click = everything L does (back /
+   * cancel AUTO / leave target mode / fight). In the open field with nothing to
+   * talk to or pick up, a left click re-captures mouse look after Esc released it.
+   */
+  private onCanvasMouseDown(event: MouseEvent): void {
+    if (event.button !== 0 && event.button !== 2) return
+    if ('ontouchstart' in window && (event as PointerEvent).pointerType === 'touch') return
+    if (!this.gameplayInputEnabled || this.cameraManager?.getCurrentMode() === 'freeview') return
+    this.setActiveInputMode('mouse')
+    event.preventDefault()
+
+    if (event.button === 2) {
+      this.pressVirtualKey('KeyL')
       return
     }
+
+    const modal = !!(this.battleSystem?.isBattleActive() || this.dialogueManager?.isDialogueActive()
+      || this.inventoryDisplay?.isInventoryActive() || this.menuSystem?.isMenuActive()
+      || this.itemPickupSystem?.isBusy() || this.abilityRuntime?.picker?.isOpen()
+      || this.fieldTargetMode?.isActive())
+    if (!modal && !this.cameraManager.isMouseLook()) {
+      // Talk / pick up take priority; otherwise the click re-captures mouse look.
+      if (this.handleMouseNavigationAction('talk')) return
+      if (this.itemPickupSystem?.handleActionButton('mouse')) return
+      this.cameraManager.requestMouseLook()
+      return
+    }
+    this.pressVirtualKey('KeyK')
+  }
+
+  private onCanvasClick(event: MouseEvent): void {
+    // Debug only: mesh pick + pulse in freeview (gameplay clicks go through onCanvasMouseDown)
+    if (this.cameraManager?.getCurrentMode() !== 'freeview') return
 
     const rect = this.renderer.domElement.getBoundingClientRect()
     const mouse = new THREE.Vector2(
@@ -4209,13 +4307,7 @@ void main() {
   }
 
   private onCanvasContextMenu(event: MouseEvent): void {
-    this.setActiveInputMode('mouse')
-
-    if (this.handleMouseNavigationAction('fight')) {
-      event.preventDefault()
-      return
-    }
-
+    // Right click is handled on mousedown (= L); only suppress the browser menu here.
     event.preventDefault()
   }
 
@@ -4529,6 +4621,12 @@ void main() {
 
       this.treeSway?.update(currentTime)
 
+      // A battle / dialogue / pause cancels field aiming (nothing is spent)
+      if (this.fieldTargetMode?.isActive() && (this.battleSystem?.isBattleActive()
+        || this.dialogueManager?.isDialogueActive() || this.pauseManager.getPaused())) {
+        this.fieldTargetMode.end(false)
+      }
+
       // Sun shadow frustum follows the player; lanterns follow the nearest anchors
       this.updateShadowFollow()
       const playerMeshForLights = this.playerController?.getMesh()
@@ -4718,6 +4816,15 @@ void main() {
       return true
     }
 
+    // Field target mode: ◀▶ (or ▲▼) choose, A select / cast, B or X back.
+    if (this.fieldTargetMode?.isActive()) {
+      const dir = input.navigateX || -input.navigateY
+      if (dir) this.fieldTargetMode.navigate(dir > 0 ? 1 : -1)
+      if (input.confirmPressed) this.fieldTargetMode.confirm()
+      else if (input.fightPressed || input.quickMenuPressed) this.fieldTargetMode.back()
+      return true
+    }
+
     // Quick-menu ring: ◀▶ slots, ▲▼ tiers, A use. Field: X closes. Battle: B steps back.
     if (this.inventoryDisplay?.isInventoryActive()) {
       if (input.navigateX !== 0) this.inventoryDisplay.handleNavigateInput(input.navigateX > 0 ? 1 : -1)
@@ -4742,15 +4849,15 @@ void main() {
       return true
     }
 
-    // Battle: ◀▶ (or ▲▼) action → A → ◀▶ target → A. B steps back one layer. X / Y do nothing.
+    // Battle: ◀▶ (or ▲▼) action → A → ◀▶ target → A. B steps back one layer (and stops AUTO).
     if (this.battleSystem?.isBattleActive()) {
       const dir = input.navigateX || -input.navigateY
       if (dir) consumed = this.battleSystem.handleHorizontalInput(dir > 0 ? 1 : -1, 'gamepad') || consumed
       if (input.confirmPressed) consumed = this.battleSystem.handleConfirmActionButton('gamepad') || consumed
       if (input.fightPressed) consumed = this.battleSystem.handleBackInput('gamepad') || consumed
-      // X / Y in battle: Macro picker and Auto battle (the field menus never open mid-battle).
+      // X in battle: the Auto menu (Replay · Auto-Act · Set-Actions · Macros). Y does nothing.
       if (input.quickMenuPressed) consumed = this.battleSystem.handleMacroInput('gamepad') || true
-      if (input.systemMenuPressed) consumed = this.battleSystem.toggleAutoBattle('gamepad') || true
+      if (input.systemMenuPressed) consumed = true
       return consumed
     }
 

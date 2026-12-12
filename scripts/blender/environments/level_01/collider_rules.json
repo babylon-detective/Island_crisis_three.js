@@ -16,6 +16,8 @@
     { "match": ["Tower_Kiosk"], "kind": "wall", "fit": "islands_box", "rotate_search": true },
     { "match": ["Tower_Slabs"], "kind": "floor", "fit": "islands_box", "rotate_search": false, "min_thickness": 0.2,
       "tags": ["walkable-top"] },
+    { "match": ["Tower_Thresholds"], "kind": "floor", "fit": "islands_box", "rotate_search": false,
+      "tags": ["walkable-top"] },
     { "match": ["Tower_Columns"], "kind": "pillar", "fit": "islands_cylinder", "segments": 12, "min_height": 1.0 },
     { "match": ["Tower_StairCore"], "kind": "pillar", "fit": "cylinder", "segments": 16 },
     { "match": ["Tower_Stair_F*", "Stairs"], "kind": "stair", "fit": "copy" },

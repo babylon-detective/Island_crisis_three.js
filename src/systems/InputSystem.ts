@@ -344,7 +344,7 @@ class GamepadInputHandler extends BaseInputHandler {
 
     // Button states
     const jump = gamepad.buttons.a
-    const run = gamepad.buttons.ls // Hold left stick (L3) to run (like SHIFT on keyboard)
+    const run = gamepad.buttons.ls // Hold left stick (L3) to WALK (like SHIFT on keyboard; run is the default)
     // Face buttons mirror keyboard J I K L → X Y A B
     const action = gamepad.buttons.b
     const confirmPressed = this.wasButtonPressed('a', gamepad)

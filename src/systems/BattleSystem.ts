@@ -16,11 +16,11 @@ import type { InventoryDisplay, QuickMenuResult, QuickAbilityEntry } from './Inv
 import type { PlayerStatsSystem } from './PlayerStatsSystem'
 import { type BattleActionId, type BattleActionDef, BATTLE_ACTION_DEFS, ALLY_ACTIONS, getBattleActionOrder } from './BattleActionConfig'
 import type { AbilitySystem, BattleAbilityContext, BattleTarget, PartyMember } from './abilities/AbilitySystem'
-import type { Element } from './abilities/AbilityTypes'
+import type { AbilityDefinition, Element } from './abilities/AbilityTypes'
 import type { NPCClass } from './NPCSystem'
 import { type PartyRoster, type AllyDefinition, type AllyId, type MemberId, ALLY_DEFS, ALLY_IDS, PLAYER_COMBAT, PLAYER_COLOR } from './party/PartyRoster'
 import { type CombatStats, ENEMY_STATS, TURN_TUNING, average, hitChance, rollBasicDamage, rollInitiative } from './party/CombatStats'
-import { type MacroEntry, type MacroTargetRule, DEFAULT_ENTRY, MAX_MACROS, getLastUsedMacro, getMacro, getMacros, setLastUsedMacro } from './party/MacroConfig'
+import { type MacroEntry, type MacroTargetRule, type PartyPlan, type PlanEntry, DEFAULT_ENTRY, MAX_MACROS, getLastUsedMacro, getMacro, getMacros, getReplayPlan, setLastUsedMacro, setReplayPlan } from './party/MacroConfig'
 import { CombatantStatus, elementForId } from './abilities/StatusEffects'
 import type { AbilityCastPresenter } from './vfx/AbilityCastPresenter'
 import type { VFXSystem, VFXHandle } from './vfx/VFXSystem'
@@ -50,6 +50,24 @@ interface BattleCommand {
   ref?: string
   /** Enemy NPC id, or a party member id for heals / items. */
   targetId?: string
+}
+
+/**
+ * What the Auto menu keeps doing every round until L / B / right click cancels it.
+ *  replay   — the party's last hand-picked round (carries across battles)
+ *  auto-act — each member picks for itself (revive → heal → strongest ability → ATK)
+ *  plan     — a round pre-selected with Set-Actions
+ *  macro    — a Deep Menu macro
+ */
+type AutoMode = { kind: 'replay' } | { kind: 'auto-act' } | { kind: 'plan'; plan: PartyPlan } | { kind: 'macro'; index: number }
+
+const AUTO_MENU = ['replay', 'auto-act', 'set-actions', 'macros'] as const
+type AutoMenuItem = typeof AUTO_MENU[number]
+const AUTO_MENU_LABEL: Record<AutoMenuItem, string> = {
+  'replay': '⟲ Replay',
+  'auto-act': '✦ Auto-Act',
+  'set-actions': '✎ Set-Actions',
+  'macros': '🎛 Macros',
 }
 
 /** The Phoenix Down is the one item that works on a fallen party member. */
@@ -121,14 +139,20 @@ export class BattleSystem {
   private targetMode: 'enemy' | 'ally' = 'enemy'
   private targetSlots: string[] = []
   private allyMarker: (VFXHandle & { moveTo(p: THREE.Vector3, seconds?: number): void }) | null = null
-  private macroPickerOpen = false
+  /** Auto menu layer (J / X / AUT icon): the mode list, or the nested macro list. */
+  private autoMenu: null | 'root' | 'macros' = null
+  private autoMenuCursor = 0
   private macroCursor = 0
-  private autoBattle = false
+  /** The repeating Auto mode (null = manual commands). */
+  private autoMode: AutoMode | null = null
   private autoTimer: number | null = null
+  /** Set-Actions: the command UI fills a plan instead of executing on the last member. */
+  private planning = false
+  /** This round's commands came from an Auto mode (not recorded for Replay). */
+  private roundAuto = false
   private popupLayer: HTMLDivElement | null = null
   private bannerEl: HTMLDivElement | null = null
   private partyPanel: HTMLDivElement | null = null
-  private autoBadge: HTMLButtonElement | null = null
   /** Ground height sampler (staging allies on uneven ground). */
   private groundAt: ((x: number, z: number, probeY: number) => number) | null = null
   /** Fired when an enemy falls (quest counters, e.g. Sol's task). */
@@ -537,9 +561,8 @@ export class BattleSystem {
     if (this.phase !== 'player-turn' || this.isCommandInputBlocked()) {
       return this.executeBattleCommand(this.menuActions[this.highlightedActionIndex]?.id ?? 'attack', source)
     }
-    if (this.macroPickerOpen) {
-      if (this.macroCursor >= MAX_MACROS) this.handleBackInput(source)
-      else this.runMacro(this.macroCursor)
+    if (this.autoMenu) {
+      this.pickAutoMenu(this.autoMenu === 'root' ? this.autoMenuCursor : this.macroCursor, source)
       return true
     }
     if (this.selectStep === 'target') return this.confirmTarget(source)
@@ -719,8 +742,8 @@ export class BattleSystem {
    */
   public handleBackInput(source: InputTraceSource = 'system'): boolean {
     if (!this.isActive || this.phase === 'ended' || this.victoryActive) return false
-    if (this.autoBattle) {
-      this.setAutoBattle(false)
+    if (this.autoMode) {
+      this.stopAuto()
       traceInputCommand({ source, target: 'battle', command: 'back', result: 'executed', details: { layer: 'auto-off' } })
       return true
     }
@@ -729,10 +752,10 @@ export class BattleSystem {
       traceInputCommand({ source, target: 'battle', command: 'back', result: consumed ? 'executed' : 'ignored', details: { layer: 'ring' } })
       return consumed
     }
-    if (this.macroPickerOpen) {
-      this.macroPickerOpen = false
+    if (this.autoMenu) {
+      this.autoMenu = this.autoMenu === 'macros' ? 'root' : null
       this.soundSystem?.playUISfx('menuClose')
-      this.statusText = this.commandPrompt()
+      this.statusText = this.autoMenu ? 'Auto — choose how the party fights.' : this.commandPrompt()
       this.renderBattleOverlay()
       return true
     }
@@ -740,6 +763,15 @@ export class BattleSystem {
       traceInputCommand({ source, target: 'battle', command: 'back', result: 'executed', details: { layer: 'target' } })
       this.soundSystem?.playUISfx('menuClose')
       this.stepBackFromTarget()
+      return true
+    }
+    if (this.planning && this.phase === 'player-turn' && this.commandIndex === 0) {
+      // Back on the first member leaves Set-Actions
+      this.planning = false
+      this.queuedCommands = []
+      this.soundSystem?.playUISfx('menuClose')
+      this.flashBanner('Set-Actions cancelled')
+      this.promptMember()
       return true
     }
     if (this.phase === 'player-turn' && this.commandIndex > 0) {
@@ -767,7 +799,13 @@ export class BattleSystem {
       })
       return false
     }
-    if (this.macroPickerOpen) {
+    if (this.autoMenu === 'root') {
+      this.autoMenuCursor = (this.autoMenuCursor + dir + AUTO_MENU.length + 1) % (AUTO_MENU.length + 1)
+      this.soundSystem?.playUISfx('hover')
+      this.renderBattleOverlay()
+      return true
+    }
+    if (this.autoMenu === 'macros') {
       this.macroCursor = (this.macroCursor + dir + MAX_MACROS + 1) % (MAX_MACROS + 1)
       this.soundSystem?.playUISfx('hover')
       this.renderBattleOverlay()
@@ -855,7 +893,7 @@ export class BattleSystem {
         this.beginTargetedCommand({ kind: 'talk' })
         return true
       case 'macro':
-        this.openMacroPicker()
+        this.openAutoMenu()
         return true
     }
     return false
@@ -914,8 +952,10 @@ export class BattleSystem {
     this.queuedCommands = []
     this.commandOrder = []
     this.commandIndex = 0
-    this.macroPickerOpen = false
-    this.autoBattle = false
+    this.autoMenu = null
+    this.autoMode = null
+    this.planning = false
+    this.roundAuto = false
     this.fastForward = false
     this.round = 0
     this.introShown = false
@@ -1009,7 +1049,7 @@ export class BattleSystem {
     this.fastForward = false
     this.skipTapCount = 0
     this.promptMember()
-    if (this.autoBattle) this.scheduleAutoMacro()
+    if (this.autoMode) this.scheduleAuto()
   }
 
   /** Member whose command is being chosen (null outside the command phase). */
@@ -1038,7 +1078,7 @@ export class BattleSystem {
     const keep = prevAction ? this.menuActions.findIndex(d => d.id === prevAction) : -1
     this.highlightedActionIndex = keep >= 0 ? keep : 0
     this.exitTargetSelect()
-    this.macroPickerOpen = false
+    this.autoMenu = null
     this.battlePlayerPos = this.anchorOf(id)
     if (this.cameraManager?.isInBattleMode() && this.battlePlayerPos && this.battleEnemyPos) {
       this.cameraManager.updateBattlePositions(this.battlePlayerPos, this.battleEnemyPos)
@@ -1059,7 +1099,16 @@ export class BattleSystem {
     // Escape ends command entry at once (it resolves at the Player's speed slot).
     if (cmd.kind === 'escape') { void this.executePartyCommands(); return }
     this.commandIndex++
-    if (this.commandIndex >= this.commandOrder.length) void this.executePartyCommands()
+    if (this.commandIndex >= this.commandOrder.length) {
+      if (this.planning) {
+        // Set-Actions done: this round runs with the plan, and so does every round after
+        this.planning = false
+        this.autoMode = { kind: 'plan', plan: this.planFromCommands(this.queuedCommands) }
+        this.roundAuto = true
+        this.flashBanner('🔁 AUTO · Set-Actions')
+      }
+      void this.executePartyCommands()
+    }
     else this.promptMember()
   }
 
@@ -1067,9 +1116,14 @@ export class BattleSystem {
     const token = this.battleToken
     this.phase = 'resolving'
     this.exitTargetSelect()
-    this.macroPickerOpen = false
+    this.autoMenu = null
     const cmds = this.queuedCommands
     this.queuedCommands = []
+    // A round picked by hand becomes the Replay plan (it carries across battles)
+    if (!this.roundAuto && cmds.length && !cmds.some(c => c.kind === 'escape' || c.kind === 'talk')) {
+      setReplayPlan(this.planFromCommands(cmds))
+    }
+    this.roundAuto = false
     this.renderBattleOverlay()
     await this.runQueue(cmds, token)
     if (!this.alive(token)) return
@@ -1769,69 +1823,202 @@ export class BattleSystem {
     window.setTimeout(() => { if (this.isActive) this.setActorPos(id, home) }, 380)
   }
 
-  // ── Macro / Auto battle ──────────────────────────────────────────────────
+  // ── Auto menu: Replay · Auto-Act · Set-Actions · Macros ─────────────────
 
+  /** J / gamepad X: open the Auto menu (or pick its highlighted entry when open). */
   public handleMacroInput(source: InputTraceSource = 'system'): boolean {
     if (!this.isActive) return false
     if (this.phase !== 'player-turn' || this.inventoryDisplay?.isInventoryActive()) return true
-    traceInputCommand({ source, target: 'battle', command: 'macro', result: 'executed' })
-    if (this.macroPickerOpen) {
-      this.runMacro(this.macroCursor < MAX_MACROS ? this.macroCursor : getLastUsedMacro())
+    traceInputCommand({ source, target: 'battle', command: 'auto-menu', result: 'executed' })
+    if (this.autoMenu) {
+      this.pickAutoMenu(this.autoMenu === 'root' ? this.autoMenuCursor : this.macroCursor, source)
       return true
     }
-    this.openMacroPicker()
+    this.openAutoMenu()
     return true
   }
 
-  public toggleAutoBattle(source: InputTraceSource = 'system'): boolean {
-    if (!this.isActive || this.phase === 'ended') return false
-    traceInputCommand({ source, target: 'battle', command: 'auto', result: 'executed', details: { on: !this.autoBattle } })
-    this.setAutoBattle(!this.autoBattle)
-    return true
+  /** True while an Auto mode repeats every round. */
+  public isAutoActive(): boolean {
+    return this.autoMode !== null
   }
 
-  private setAutoBattle(on: boolean): void {
-    this.autoBattle = on
-    this.soundSystem?.playUISfx(on ? 'confirm' : 'menuClose')
-    if (this.autoTimer !== null) { window.clearTimeout(this.autoTimer); this.autoTimer = null }
-    if (on && this.phase === 'player-turn' && !this.inventoryDisplay?.isInventoryActive()) this.scheduleAutoMacro()
+  private openAutoMenu(): void {
+    if (this.phase !== 'player-turn') return
+    this.exitTargetSelect()
+    this.autoMenu = 'root'
+    this.autoMenuCursor = Math.min(this.autoMenuCursor, AUTO_MENU.length - 1)
+    this.soundSystem?.playUISfx('menuOpen')
+    this.statusText = 'Auto — choose how the party fights.'
     this.renderBattleOverlay()
   }
 
-  private scheduleAutoMacro(): void {
+  private pickAutoMenu(index: number, source: InputTraceSource): void {
+    if (this.autoMenu === 'macros') {
+      if (index >= MAX_MACROS) { this.handleBackInput(source); return }
+      setLastUsedMacro(index)
+      this.startAuto({ kind: 'macro', index })
+      return
+    }
+    const item = AUTO_MENU[index]
+    if (!item) { this.handleBackInput(source); return }
+    switch (item) {
+      case 'replay':
+        if (!getReplayPlan()) {
+          this.flashBanner('Nothing to replay yet — Auto-Act instead')
+          this.startAuto({ kind: 'auto-act' })
+        } else {
+          this.startAuto({ kind: 'replay' })
+        }
+        return
+      case 'auto-act':
+        this.startAuto({ kind: 'auto-act' })
+        return
+      case 'set-actions':
+        // Re-enter command entry from the first member; the last pick starts the loop
+        this.autoMenu = null
+        this.planning = true
+        this.commandIndex = 0
+        this.queuedCommands = []
+        this.soundSystem?.playUISfx('confirm')
+        this.flashBanner('Set-Actions — pick every member\'s command')
+        this.promptMember()
+        return
+      case 'macros':
+        this.autoMenu = 'macros'
+        this.macroCursor = getLastUsedMacro()
+        this.soundSystem?.playUISfx('menuOpen')
+        this.statusText = 'Run a macro every round.'
+        this.renderBattleOverlay()
+        return
+    }
+  }
+
+  private autoLabel(mode: AutoMode): string {
+    switch (mode.kind) {
+      case 'replay': return 'Replay'
+      case 'auto-act': return 'Auto-Act'
+      case 'plan': return 'Set-Actions'
+      case 'macro': return getMacro(mode.index).name
+    }
+  }
+
+  /** Start repeating `mode`; this round runs at once (commands already chosen are kept). */
+  private startAuto(mode: AutoMode): void {
+    this.autoMode = mode
+    this.autoMenu = null
+    this.planning = false
+    this.soundSystem?.playUISfx('confirm')
+    this.flashBanner(`🔁 AUTO · ${this.autoLabel(mode)}`)
+    this.runAutoRound()
+  }
+
+  /** L / B / right click while looping: back to manual commands (a resolving round still finishes). */
+  private stopAuto(): void {
+    this.autoMode = null
+    if (this.autoTimer !== null) { window.clearTimeout(this.autoTimer); this.autoTimer = null }
+    this.soundSystem?.playUISfx('menuClose')
+    this.flashBanner('AUTO off')
+    if (this.phase === 'player-turn') this.promptMember()
+    else this.renderBattleOverlay()
+  }
+
+  private scheduleAuto(): void {
     if (this.autoTimer !== null) window.clearTimeout(this.autoTimer)
     const token = this.battleToken
     this.autoTimer = window.setTimeout(() => {
       this.autoTimer = null
-      if (!this.autoBattle || token !== this.battleToken || this.phase !== 'player-turn') return
+      if (!this.autoMode || token !== this.battleToken || this.phase !== 'player-turn') return
       if (this.inventoryDisplay?.isInventoryActive()) return
-      this.runMacro(getLastUsedMacro())
+      this.runAutoRound()
     }, 500)
   }
 
-  private openMacroPicker(): void {
-    this.exitTargetSelect()
-    this.macroPickerOpen = true
-    this.macroCursor = getLastUsedMacro()
-    this.soundSystem?.playUISfx('menuOpen')
-    this.statusText = 'Run a macro.'
-    this.renderBattleOverlay()
-  }
-
-  /** Fill every remaining member's command from macro `index`, then execute. */
-  private runMacro(index: number): void {
-    if (this.phase !== 'player-turn') return
-    setLastUsedMacro(index)
-    const macro = getMacro(index)
+  /** Fill every remaining member's command from the Auto mode, then execute. */
+  private runAutoRound(): void {
+    const mode = this.autoMode
+    if (!mode || this.phase !== 'player-turn') return
+    const replay = mode.kind === 'replay' ? getReplayPlan() : null
     for (let i = this.commandIndex; i < this.commandOrder.length; i++) {
       const id = this.commandOrder[i]
-      this.queuedCommands.push(this.commandFromMacro(id, macro.entries[id as MemberId] ?? DEFAULT_ENTRY))
+      this.queuedCommands.push(this.autoCommandFor(id, mode, replay))
     }
     this.commandIndex = this.commandOrder.length
-    this.macroPickerOpen = false
-    this.soundSystem?.playUISfx('confirm')
-    this.flashBanner(`🎛 ${macro.name}${this.autoBattle ? ' · AUTO' : ''}`)
+    this.autoMenu = null
+    this.roundAuto = true
     void this.executePartyCommands()
+  }
+
+  private autoCommandFor(id: string, mode: AutoMode, replay: PartyPlan | null): BattleCommand {
+    const member = id as MemberId
+    switch (mode.kind) {
+      case 'macro': return this.commandFromMacro(id, getMacro(mode.index).entries[member] ?? DEFAULT_ENTRY)
+      case 'plan': return this.commandFromPlan(id, mode.plan[member])
+      case 'replay': return replay?.[member] ? this.commandFromPlan(id, replay[member]) : this.autoActCommand(id)
+      case 'auto-act': return this.autoActCommand(id)
+    }
+  }
+
+  /** A plan entry, honouring an exact ally target when that ally can still take it. */
+  private commandFromPlan(actorId: string, entry: PlanEntry | undefined): BattleCommand {
+    if (!entry) return this.commandFromMacro(actorId, DEFAULT_ENTRY)
+    const cmd = this.commandFromMacro(actorId, entry)
+    const want = entry.targetMember
+    if (want && cmd.targetId && cmd.kind !== 'attack' && this.partyIds.includes(want) && !this.isDownId(want)) {
+      cmd.targetId = want
+    }
+    return cmd
+  }
+
+  /** Concrete commands → a rule-based plan that still makes sense next round / next battle. */
+  private planFromCommands(cmds: BattleCommand[]): PartyPlan {
+    const plan: PartyPlan = {}
+    for (const c of cmds) {
+      if (c.kind === 'escape' || c.kind === 'talk') continue
+      const entry: PlanEntry = { kind: c.kind, target: 'focus' }
+      if (c.ref) entry.ref = c.ref
+      if (c.targetId && this.partyIds.includes(c.targetId)) {
+        if (c.targetId === c.actorId) entry.target = 'self'
+        else { entry.target = 'weakest-ally'; entry.targetMember = c.targetId as MemberId }
+      }
+      plan[c.actorId as MemberId] = entry
+    }
+    return plan
+  }
+
+  /** Auto-Act: revive a fallen ally → heal a badly hurt one → strongest usable attack ability → ATK. */
+  private autoActCommand(actorId: string): BattleCommand {
+    const a = this.abilitySystem
+    const attack: BattleCommand = { actorId, kind: 'attack', targetId: this.enemyByRule('lowest-hp-enemy') ?? undefined }
+    if (!a) return attack
+    const ally = this.allyDef(actorId)
+    const kit = (ally ? ally.abilities.map(id => a.getDefinition(id)) : a.getAvailable('battle'))
+      .filter((d): d is AbilityDefinition => !!d?.battle && !a.checkUsable(d.id, 'battle', actorId))
+    const fallen = this.partyIds.find(p => this.isDownId(p))
+    if (fallen) {
+      const rev = kit.find(d => d.battle!.effects.some(e => e.kind === 'revive'))
+      if (rev) return { actorId, kind: 'ability', ref: rev.id, targetId: fallen }
+      if (this.itemSystem?.hasItem(REVIVE_ITEM)) return { actorId, kind: 'item', ref: REVIVE_ITEM, targetId: fallen }
+    }
+    const hurt = [...this.livingParty()].sort((x, y) => this.hpRatio(x) - this.hpRatio(y))[0]
+    if (hurt && this.hpRatio(hurt) < 0.35) {
+      const heal = kit.find(d => d.battle!.effects.some(e => e.kind === 'heal')
+        && d.battle!.target !== 'enemy' && d.battle!.target !== 'all-enemies')
+      if (heal) {
+        const t = heal.battle!.target
+        return { actorId, kind: 'ability', ref: heal.id, targetId: t === 'ally' ? hurt : undefined }
+      }
+    }
+    const power = (d: AbilityDefinition) => d.battle!.effects.reduce((p, e) => p + (e.kind === 'damage' ? e.power : 0), 0)
+    const strike = kit
+      .filter(d => (d.battle!.target === 'enemy' || d.battle!.target === 'all-enemies') && power(d) > 0)
+      .sort((x, y) => power(y) - power(x))[0]
+    if (strike) {
+      return strike.battle!.target === 'enemy'
+        ? { actorId, kind: 'ability', ref: strike.id, targetId: this.enemyByRule('lowest-hp-enemy') ?? undefined }
+        : { actorId, kind: 'ability', ref: strike.id }
+    }
+    return attack
   }
 
   /** Turn a macro entry into a concrete command; unusable entries fall back to ATK on the focus. */
@@ -2142,8 +2329,9 @@ export class BattleSystem {
     this.queuedCommands = []
     this.commandOrder = []
     this.roundPending = false
-    this.macroPickerOpen = false
-    this.autoBattle = false
+    this.autoMenu = null
+    this.autoMode = null
+    this.planning = false
     if (this.autoTimer !== null) { window.clearTimeout(this.autoTimer); this.autoTimer = null }
     this.actingId = null
     this.actingTargetId = null
@@ -2624,7 +2812,7 @@ export class BattleSystem {
 
     // J / I (gamepad X / Y): Macro picker and Auto battle.
     if (e.code === 'KeyJ' && !e.repeat) { e.preventDefault(); this.handleMacroInput('keyboard'); return }
-    if (e.code === 'KeyI' && !e.repeat) { e.preventDefault(); this.toggleAutoBattle('keyboard'); return }
+    if (e.code === 'KeyI' && !e.repeat) { e.preventDefault(); return } // AUTO lives in the J / AUT menu now
 
     if (this.phase !== 'player-turn') return
 
@@ -2743,16 +2931,13 @@ export class BattleSystem {
     }
 
     if (this.overlayHP) this.renderPartyPanel()
-    if (this.autoBadge) {
-      this.autoBadge.style.display = this.phase === 'ended' ? 'none' : 'block'
-      this.autoBadge.dataset.on = this.autoBattle ? '1' : '0'
-      this.autoBadge.style.color = this.autoBattle ? '#111' : '#d8d2c0'
-      this.autoBadge.style.background = this.autoBattle ? '#ffd866' : 'rgba(10,8,6,0.5)'
-      this.autoBadge.style.animation = this.autoBattle ? 'battle-auto-pulse 1.2s ease-in-out infinite' : 'none'
-    }
-
     if (this.overlayStatus) {
-      this.overlayStatus.textContent = this.statusText
+      // While an Auto mode loops, the status line says so (cancel: L / B / right click)
+      const looping = !!this.autoMode && this.phase !== 'ended'
+      this.overlayStatus.textContent = looping
+        ? `🔁 AUTO · ${this.autoLabel(this.autoMode!)}`
+        : this.planning && this.phase === 'player-turn' ? `✎ Set-Actions — ${this.commandPrompt()}` : this.statusText
+      this.overlayStatus.style.animation = looping ? 'battle-auto-pulse 1.2s ease-in-out infinite' : 'none'
     }
 
     // Touch targets are picked from the target row (chips) — drop any legacy nav strip.
@@ -2783,10 +2968,16 @@ export class BattleSystem {
 
     if (this.phase === 'resolving') return
 
-    if (this.macroPickerOpen) {
+    if (this.autoMenu === 'root') {
+      this.renderAutoRow()
+      return
+    }
+    if (this.autoMenu === 'macros') {
       this.renderMacroRow()
       return
     }
+    // Looping: no command bar (the status line names the mode)
+    if (this.autoMode) return
 
     if (this.selectStep === 'target') {
       this.renderTargetRow()
@@ -2891,8 +3082,22 @@ export class BattleSystem {
       return { label: `${highlighted ? '▶ ' : ''}🎛 ${entry.m.name}`, color: highlighted ? '#fff1a8' : '#ffd866', highlighted }
     }), index => {
       this.macroCursor = index
-      if (index >= MAX_MACROS) this.handleBackInput(this.inputMode === 'touch' ? 'touch' : 'mouse')
-      else this.runMacro(index)
+      this.pickAutoMenu(index, this.inputMode === 'touch' ? 'touch' : 'mouse')
+    })
+  }
+
+  /** Auto menu: the four modes, then Back. */
+  private renderAutoRow(): void {
+    const slots: Array<AutoMenuItem | null> = [...AUTO_MENU, null]
+    const hasReplay = !!getReplayPlan()
+    this.renderChipRow(slots.map((item, index) => {
+      const highlighted = index === this.autoMenuCursor
+      if (!item) return { label: `${highlighted ? '▶ ' : ''}↩ Back`, color: highlighted ? '#ffffff' : '#bbbbbb', highlighted }
+      const base = item === 'replay' && !hasReplay ? '#9a917e' : '#ffd866'
+      return { label: `${highlighted ? '▶ ' : ''}${AUTO_MENU_LABEL[item]}`, color: highlighted ? '#fff1a8' : base, highlighted }
+    }), index => {
+      this.autoMenuCursor = index
+      this.pickAutoMenu(index, this.inputMode === 'touch' ? 'touch' : 'mouse')
     })
   }
 
@@ -2988,7 +3193,7 @@ export class BattleSystem {
     style.textContent =
       '@keyframes battle-popup{0%{opacity:0;transform:translate(-50%,-20%) scale(0.8)}15%{opacity:1;transform:translate(-50%,-50%) scale(1.15)}100%{opacity:0;transform:translate(-50%,-170%) scale(1)}}' +
       '@keyframes battle-banner{0%{opacity:0;transform:translate(-50%,-50%) scale(0.85)}15%{opacity:1;transform:translate(-50%,-50%) scale(1)}75%{opacity:1}100%{opacity:0;transform:translate(-50%,-60%) scale(1)}}' +
-      '@keyframes battle-auto-pulse{0%,100%{box-shadow:0 0 0 rgba(255,216,102,0)}50%{box-shadow:0 0 14px rgba(255,216,102,0.85)}}'
+      '@keyframes battle-auto-pulse{0%,100%{text-shadow:0 0 0 rgba(255,216,102,0)}50%{text-shadow:0 0 12px rgba(255,216,102,0.95)}}'
     document.head.appendChild(style)
 
     this.popupLayer = document.createElement('div')
@@ -3018,17 +3223,6 @@ export class BattleSystem {
     this.overlayPanel.appendChild(this.overlayChoices)
 
     // AUTO badge — toggles Auto battle (repeats the last macro every round).
-    this.autoBadge = document.createElement('button')
-    this.autoBadge.type = 'button'
-    this.autoBadge.textContent = 'AUTO'
-    this.autoBadge.style.cssText =
-      'position:absolute;right:max(12px,env(safe-area-inset-right));top:-34px;display:none;' +
-      'padding:5px 10px;border-radius:6px;border:1px solid #ffd866;font-family:inherit;font-size:11px;font-weight:bold;letter-spacing:2px;' +
-      'color:#d8d2c0;background:rgba(10,8,6,0.5);pointer-events:auto;touch-action:manipulation;cursor:pointer;'
-    const tapAuto = (ev: Event) => { ev.preventDefault(); ev.stopPropagation(); this.toggleAutoBattle(this.inputMode === 'touch' ? 'touch' : 'mouse') }
-    this.autoBadge.addEventListener('touchend', tapAuto, { passive: false })
-    this.autoBadge.addEventListener('click', ev => { if (this.inputMode !== 'touch') tapAuto(ev) })
-    this.overlayPanel.appendChild(this.autoBadge)
 
     document.body.appendChild(this.overlayRoot)
     this.applyOverlayLayout()

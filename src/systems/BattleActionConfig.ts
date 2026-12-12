@@ -22,7 +22,7 @@ export const BATTLE_ACTION_DEFS: Record<BattleActionId, BattleActionDef> = {
   guard: { id: 'guard', acronym: 'GRD', icon: '🛡', fullLabel: 'Guard' },
   talk: { id: 'talk', acronym: 'TLK', icon: '💬', fullLabel: 'Talk' },
   item: { id: 'item', acronym: 'ITM', icon: '🧪', fullLabel: 'Items' },
-  macro: { id: 'macro', acronym: 'MCR', icon: '🎛', fullLabel: 'Macro' },
+  macro: { id: 'macro', acronym: 'AUT', icon: '🔁', fullLabel: 'Auto' },
   escape: { id: 'escape', acronym: 'ESC', icon: '🏃', fullLabel: 'Escape' },
 }
 

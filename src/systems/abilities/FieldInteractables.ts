@@ -85,6 +85,8 @@ interface KindDef {
   reactions: Record<string, { from?: string[]; run: ReactionFn; hint: string }>
   /** Called every frame (movers). */
   update?: (inst: Interactable, dt: number, sys: FieldInteractableSystem) => void
+  /** Called whenever the state's visual is (re)applied (level-mesh look of env objects). */
+  onState?: (inst: Interactable, sys: FieldInteractableSystem) => void
 }
 
 // ─── Visual helpers ──────────────────────────────────────────────────────────
@@ -140,7 +142,99 @@ function to(state: string, message: string): ReactionFn {
   return (inst, sys) => { sys.setState(inst, state); return ok(message) }
 }
 
+/** Verbs that set a leafless level tree on fire. */
+export const FIRE_VERBS = ['blaze', 'parch', 'burst']
+
+function burnTree(): ReactionFn {
+  return (inst, sys) => {
+    sys.setState(inst, 'burning')
+    inst.revertTimer = inst.data.burnSeconds ?? 6
+    inst.revertTo = 'charred'
+    return ok('The dead tree catches fire.')
+  }
+}
+
+/** Seconds a water ice block lasts before it starts to melt. */
+export const ICE_BLOCK_SECONDS = 25
+const ICE_MELT_SECONDS = 2
+const ICE_SIZE: [number, number, number] = [1.6, 0.9, 1.6]
+/** Ice block top sits this far above the water surface (root = surface). */
+const ICE_TOP = 0.15
+
+function iceBlock(): THREE.Object3D {
+  return mesh(new THREE.BoxGeometry(...ICE_SIZE), mat(0xbfefff, { emissive: 0x3388aa, opacity: 0.88, rough: 0.12 }), ICE_TOP - ICE_SIZE[1] / 2)
+}
+
 export const INTERACTABLE_KINDS: Record<string, KindDef> = {
+  // ── Level environment (EnvironmentActables wraps level meshes as these) ──
+  'bare-tree': {
+    label: 'Dead tree',
+    initial: 'intact',
+    states: {
+      // The tree itself is the level mesh; the interactable only adds effects.
+      intact: { build: empty },
+      burning: {
+        build: inst => {
+          const h = inst.data.h ?? 5
+          return group(
+            flame(1.1).translateY(h * 0.15),
+            flame(0.9).translateY(h * 0.42).translateX(0.4),
+            flame(0.8).translateY(h * 0.62).translateX(-0.5),
+            flame(0.6).translateY(h * 0.8).translateZ(0.4),
+          )
+        },
+      },
+      charred: { build: empty },
+    },
+    reactions: {
+      ...Object.fromEntries(FIRE_VERBS.map(v => [v, { from: ['intact'], run: burnTree(), hint: 'set it on fire' }])),
+      douse: { from: ['burning'], run: to('charred', 'The fire hisses out.'), hint: 'put out the fire' },
+      growth: { from: ['charred'], run: to('intact', 'New bark creeps over the charred wood.'), hint: 'heal the burnt wood' },
+    },
+    onState: (inst, sys) => sys.envLook?.(inst),
+  },
+
+  /** A spot on open water (spawned while aiming). Frost turns it into a walkable ice block that melts. */
+  'water-spot': {
+    label: 'Water',
+    initial: 'water',
+    states: {
+      water: { build: empty },
+      ice: {
+        build: iceBlock,
+        collider: { size: ICE_SIZE, offset: [0, ICE_TOP - ICE_SIZE[1] / 2, 0], walkable: true },
+      },
+      melting: {
+        build: iceBlock,
+        collider: { size: ICE_SIZE, offset: [0, ICE_TOP - ICE_SIZE[1] / 2, 0], walkable: true },
+      },
+    },
+    reactions: {
+      frost: {
+        from: ['water'],
+        run: (inst, sys) => {
+          sys.setState(inst, 'ice')
+          inst.revertTimer = inst.data.iceSeconds ?? ICE_BLOCK_SECONDS
+          inst.revertTo = 'melting'
+          return ok('The water freezes into a block of ice.')
+        },
+        hint: 'freeze a block of ice',
+      },
+      blaze: { from: ['ice'], run: to('melting', 'The ice begins to melt.'), hint: 'melt the ice' },
+      parch: { from: ['ice'], run: to('melting', 'The ice begins to melt.'), hint: 'melt the ice' },
+    },
+    onState: inst => {
+      if (inst.state === 'melting') { inst.popT = 1; inst.data.meltT = 0 }
+    },
+    update: (inst, dt, sys) => {
+      if (inst.state !== 'melting' || !inst.visual) return
+      const t = (inst.data.meltT = (inst.data.meltT ?? 0) + dt) / ICE_MELT_SECONDS
+      const k = Math.max(0.05, 1 - t)
+      inst.visual.scale.set(0.6 + 0.4 * k, k, 0.6 + 0.4 * k)
+      if (t >= 1) sys.remove(inst.id)
+    },
+  },
+
   // ── Terrain transformation ────────────────────────────────────────────────
   puddle: {
     label: 'Puddle',
@@ -592,6 +686,12 @@ export class FieldInteractableSystem {
   private sandGatesOpen = false
   private time = 0
 
+  /**
+   * Level-mesh appearance for environment kinds (bare-tree charred / normal),
+   * set by EnvironmentActables.
+   */
+  envLook: ((inst: Interactable) => void) | null = null
+
   constructor(scene: THREE.Scene, collision: CollisionSystem, climb: ClimbSystem | null, hooks: FieldHooks) {
     this.scene = scene
     this.collision = collision
@@ -691,6 +791,24 @@ export class FieldInteractableSystem {
     return best
   }
 
+  /**
+   * Every interactable `verb` can act on within range, best first (in front of
+   * the caster, then near) — the candidates of field target mode.
+   */
+  findCandidates(verb: string, origin: THREE.Vector3, facing: THREE.Vector3, range: number, max = 10): Interactable[] {
+    const scored: Array<{ inst: Interactable; score: number }> = []
+    for (const inst of this.items.values()) {
+      if (!this.reacts(inst, verb)) continue
+      const dx = inst.root.position.x - origin.x
+      const dz = inst.root.position.z - origin.z
+      const dist = Math.hypot(dx, dz)
+      if (dist > range) continue
+      const dot = dist > 0.01 ? (dx * facing.x + dz * facing.z) / dist : 1
+      scored.push({ inst, score: dist * (1.6 - dot) })
+    }
+    return scored.sort((a, b) => a.score - b.score).slice(0, max).map(e => e.inst)
+  }
+
   /** All reacting interactables within range (area verbs). */
   findInRadius(verb: string, origin: THREE.Vector3, range: number): Interactable[] {
     return this.all().filter(i => this.reacts(i, verb) && i.root.position.distanceTo(origin) <= range)
@@ -724,13 +842,15 @@ export class FieldInteractableSystem {
   }
 
   private applyState(inst: Interactable, pop: boolean): void {
-    const def = INTERACTABLE_KINDS[inst.kind].states[inst.state]
+    const kind = INTERACTABLE_KINDS[inst.kind]
+    const def = kind.states[inst.state]
     if (inst.visual) inst.root.remove(inst.visual)
     inst.visual = def.build(inst)
     inst.root.add(inst.visual)
     inst.root.visible = !inst.hidden
     inst.popT = pop ? 0 : 1
     this.syncCollider(inst)
+    kind.onState?.(inst, this)
   }
 
   private colliderDef(inst: Interactable): ColliderDef | null {

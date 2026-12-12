@@ -1,9 +1,11 @@
 /**
  * MacroConfig — saved "favourite combinations": one round of commands for
- * the whole party, run in battle with J / gamepad X / the MCR icon, and
- * repeated every round while AUTO (I / gamepad Y) is on.
+ * the whole party. In battle, J / gamepad X / the AUT icon opens the Auto menu
+ * (Replay · Auto-Act · Set-Actions · Macros); the chosen mode repeats every
+ * round until L / B / right click cancels it (docs/PARTY_AND_TURNS.md).
  *
- * Edited in the Deep Menu MACRO card. Persisted in localStorage.
+ * Macros are edited in the Deep Menu MACRO card. The Replay plan (the party's
+ * last hand-picked round) is kept here too. Both persist in localStorage.
  */
 import type { MemberId } from './PartyRoster'
 
@@ -105,4 +107,36 @@ export function resetMacros(): void {
 
 function save(): void {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ macros: getMacros(), lastUsed })) } catch { /* non-fatal */ }
+}
+
+
+// ── Plans: Replay (last hand-picked round) and Set-Actions ─────────────────
+
+/** A macro entry that can also name the exact party member it targets (heals "as before"). */
+export interface PlanEntry extends MacroEntry {
+  targetMember?: MemberId
+}
+
+/** One round of commands for the whole party. */
+export type PartyPlan = Partial<Record<MemberId, PlanEntry>>
+
+const REPLAY_KEY = 'island-crisis.replay_v1'
+let replayCache: PartyPlan | null | undefined
+
+/** The last round the party chose by hand (carries across battles), or null. */
+export function getReplayPlan(): PartyPlan | null {
+  if (replayCache !== undefined) return replayCache
+  try {
+    const raw = localStorage.getItem(REPLAY_KEY)
+    const parsed = raw ? JSON.parse(raw) as PartyPlan : null
+    replayCache = parsed && typeof parsed === 'object' && Object.keys(parsed).length ? parsed : null
+  } catch {
+    replayCache = null
+  }
+  return replayCache
+}
+
+export function setReplayPlan(plan: PartyPlan): void {
+  replayCache = plan
+  try { localStorage.setItem(REPLAY_KEY, JSON.stringify(plan)) } catch { /* non-fatal */ }
 }

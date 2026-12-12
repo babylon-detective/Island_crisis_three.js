@@ -390,6 +390,31 @@ src/systems/abilities/
 * **Elemental charges** (summons only). Maximum 4 per element, and a summon
   needs 3.
 
+### Field target mode
+Picking an ability in the field ring that aims at things (`field.target:
+'interactable'`) opens **target mode** (`abilities/FieldTargetMode.ts`); it no
+longer casts at the nearest object straight away.
+
+- **Highlighting:** every candidate in range is listed (`AbilitySystem.fieldCandidates` → `FieldInteractableSystem.findCandidates`, best first). The cursor candidate gets a white ground ring, and each selected one gets an element-coloured ring. A chip row shows `label · distance`, `✦ CAST`, `↩ Back`.
+- **Controls:**
+  - `A/D` / ◀ ▶ / stick / mouse hover move the cursor.
+  - `K` / `A` / left click selects.
+  - With only one target allowed, selecting casts at once. Otherwise, `K` on CAST casts on everything selected.
+  - `L` / `B` / right click / `Esc` / `J` backs out to the Abilities ring, and nothing is spent.
+- **Several targets:** up to `fieldMaxTargets` = min(3, EP ÷ cost). EP is paid per target that reacts (`castInField(id, targets)` / `AbilityRuntime.castFieldOn`).
+- **Freeze:** the player is frozen while aiming. A battle, dialogue or pause cancels aiming.
+- **Unaffected verbs:** self, area and NPC verbs (Mind Read, Cure…) cast directly as before.
+
+**Environment actables** (`abilities/EnvironmentActables.ts`):
+
+| Kind | What it is | States | Verbs |
+|---|---|---|---|
+| `bare-tree` | wraps each level `Tree_Bare.*` | intact → burning (6 s) → charred | Fire (`blaze`, `parch`, `burst`) burns it, `douse` puts it out, `growth` heals charred wood |
+| `water-spot` | aim points on open water, spawned in front of the player while aiming a water-reactive verb; unused ones are removed when aiming ends | water → ice (25 s) → melting (2 s) → removed | `frost` freezes a block of ice; `blaze` / `parch` melt it early |
+
+- **Burning trees:** the level mesh gets a darkened clone of its material, with every other uniform still shared (sway, lights, fog). `DistanceLODSystem.replaceOriginalMaterial` keeps the LOD tiers in step. A transient lantern light (`LocalLightSystem.addTransient`) glows while the tree burns. Burnt trees are saved (`env` participant).
+- **Ice blocks:** each block is a walkable collider, 1.6 × 0.9 × 1.6 m, with its top 0.15 m above the water. You stand on it instead of swimming, and several blocks make a bridge. They are not saved.
+
 ### Field interactables
 Each interactable kind is a small **state machine**. Each state has a mesh
 builder and an optional collider. Each verb is a *reaction*, optionally limited

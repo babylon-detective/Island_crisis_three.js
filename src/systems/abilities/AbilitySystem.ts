@@ -662,7 +662,26 @@ export class AbilitySystem {
     return this.lastFieldAbility
   }
 
-  castInField(id: string): AbilityResult {
+  /**
+   * Field target mode: what `id` can act on around the caster, best first.
+   * Empty for verbs that do not aim at interactables (self / area / npc).
+   */
+  fieldCandidates(id: string): Interactable[] {
+    const def = this.defs.get(id)
+    if (!def?.field || def.field.target !== 'interactable' || !this.services || !this.field) return []
+    if ((def.field.handler ?? def.id) === 'carry' && this.field.getCarried()) return []
+    return this.field.findCandidates(def.id, this.services.getPlayerPosition(), this.services.getPlayerFacing(), def.field.range)
+  }
+
+  /** How many targets one cast of `id` may take (EP is paid per target; at most 3). */
+  fieldMaxTargets(id: string): number {
+    const def = this.defs.get(id)
+    if (!def) return 1
+    if (def.cost <= 0) return 3
+    return Math.max(1, Math.min(3, Math.floor(this.getFieldEP() / def.cost)))
+  }
+
+  castInField(id: string, targets?: Interactable[]): AbilityResult {
     const def = this.defs.get(id)
     const blocked = this.checkUsable(id, 'field')
     if (blocked || !def?.field) return this.finish(id, 'field', { ok: false, messages: [blocked ?? 'Cannot use that here.'], spent: 0 })
@@ -673,7 +692,7 @@ export class AbilitySystem {
 
     this.lastFieldAbility = id
     const handler = def.field.handler ?? def.id
-    const result = this.runFieldExpression(def, handler)
+    const result = this.runFieldExpression(def, handler, targets)
     return this.finish(id, 'field', result)
   }
 
@@ -683,10 +702,13 @@ export class AbilitySystem {
    * outright (blocked, no target), so the caller can resolve it immediately.
    * `self: true` means the effect lands on the caster.
    */
-  previewFieldTarget(id: string): { self: boolean; area: boolean; points: THREE.Vector3[] } | null {
+  previewFieldTarget(id: string, targets?: Interactable[]): { self: boolean; area: boolean; points: THREE.Vector3[] } | null {
     const def = this.defs.get(id)
     if (!def?.field || !this.services || !this.field) return null
     if (this.checkUsable(id, 'field')) return null
+    if (targets?.length) {
+      return { self: false, area: targets.length > 1, points: targets.map(t => t.root.position.clone().add(new THREE.Vector3(0, 0.8, 0))) }
+    }
     const svc = this.services
     const pos = svc.getPlayerPosition()
     const expr = def.field
@@ -710,7 +732,7 @@ export class AbilitySystem {
     }
   }
 
-  private runFieldExpression(def: AbilityDefinition, handler: string): AbilityResult {
+  private runFieldExpression(def: AbilityDefinition, handler: string, targets?: Interactable[]): AbilityResult {
     const svc = this.services!
     const field = this.field!
     const expr = def.field!
@@ -728,6 +750,23 @@ export class AbilitySystem {
     if (handler === 'carry' && field.getCarried()) {
       const r = field.putDown()
       return { ok: r.ok, messages: [r.message], spent: 0 }
+    }
+
+    // Field target mode: the player picked the targets; EP is paid per target hit.
+    if (targets?.length && expr.target === 'interactable') {
+      const caster = this.fieldCaster()
+      const msgs: string[] = []
+      let spent = 0
+      for (const t of targets) {
+        if (spent > 0 && this.getFieldEP() < def.cost) break // out of EP after the first
+        const r = field.react(t, def.id)
+        if (!r.ok) continue
+        svc.burst?.(t.root.position.clone().add(new THREE.Vector3(0, 0.8, 0)), def.element)
+        spent += this.spend(def, caster)
+        msgs.push(r.message)
+      }
+      if (!msgs.length) return miss(`Nothing there reacts to ${def.name}.`)
+      return { ok: true, messages: [...new Set(msgs)], spent }
     }
 
     switch (expr.target) {

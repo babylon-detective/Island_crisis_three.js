@@ -188,7 +188,8 @@ export class LeaderSwap {
     const now = performance.now()
     const mine = new Set(this.deps.abilities.getAvailable('field').map(d => d.id))
     for (const inst of field.all()) {
-      if (inst.hidden || inst.root.position.distanceTo(pos) > 4.5) continue
+      // Level scenery (dead trees, water spots) is everywhere: no swap hints for it
+      if (inst.hidden || inst.id.startsWith('env-') || inst.id.startsWith('fx-') || inst.root.position.distanceTo(pos) > 4.5) continue
       if ([...mine].some(v => field.reacts(inst, v))) continue
       for (const ally of candidates) {
         const verb = ALLY_DEFS[ally].fieldAbilities.find(v => field.reacts(inst, v))

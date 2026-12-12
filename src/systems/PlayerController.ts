@@ -197,7 +197,7 @@ export class PlayerController {
   private touchState: {
     activeTouches: Map<number, { x: number, y: number, startX: number, startY: number, prevX: number, prevY: number }>
     activeLookTouch: number | null
-    runTouch: number | null // Double-tap + hold in navigate curtain
+    runTouch: number | null // Double-tap + hold in navigate curtain = walk (run is the default)
     lastTapTime: number
     lastTapX: number
     lastTapY: number
@@ -556,7 +556,8 @@ export class PlayerController {
     // J I K L mirror gamepad X Y A B: K = confirm/talk, L = fight.
     const keyConfirm = this.keyStates.get('KeyK') || false
     const keyAttack = this.keyStates.get('KeyL') || false
-    const keyRun = (this.keyStates.get('ShiftLeft') || this.keyStates.get('ShiftRight')) || false
+    // Running is the default; Shift (L3 / double-tap-hold on touch) is held to WALK.
+    const keyWalk = (this.keyStates.get('ShiftLeft') || this.keyStates.get('ShiftRight')) || false
 
 
     // (WASD debug logging removed to avoid per-frame console.log overhead)
@@ -578,11 +579,11 @@ export class PlayerController {
     this.input.backward = keyBackward || touchBackward || gamepadBackward
     this.input.left = keyLeft || touchLeft || gamepadLeft
     this.input.right = keyRight || touchRight || gamepadRight
-    const touchRun = this.touchState.runTouch !== null && this.touchState.activeTouches.has(this.touchState.runTouch)
+    const touchWalk = this.touchState.runTouch !== null && this.touchState.activeTouches.has(this.touchState.runTouch)
     this.input.jump = false // jump is triggered automatically at ledges only
     this.input.confirm = keyConfirm || this.gamepadInput.jump || this.virtualJumpPressed
     this.input.attack = keyAttack || this.gamepadInput.action || this.virtualAttackPressed
-    this.input.run = keyRun || this.gamepadInput.run || touchRun
+    this.input.run = !(keyWalk || this.gamepadInput.run || touchWalk)
     
     // Store analog values for smooth movement (gamepad only; already radially deadzoned).
     if (this.gamepadInput.movement.lengthSq() > 1e-6) {
@@ -1590,11 +1591,16 @@ export class PlayerController {
     const cy = c.y
     const ny = Math.max(n.y, 0.5)
     const r = this.config.radius * 0.6
+    // The forward probe reaches just past the capsule: a sharp box edge (a
+    // floor slab, a threshold) must be seen as support before the capsule's
+    // rim touches it, or the wall pass blocks it and the step is never taken.
+    const rFwd = this.config.radius + 0.05
     // forward, back, left, right
     const sx = [dirX, -dirX, -dirZ, dirZ]
     const sz = [dirZ, -dirZ, dirX, -dirX]
     for (let i = 0; i < 4; i++) {
-      const ox = sx[i] * r, oz = sz[i] * r
+      const ri = i === 0 ? rFwd : r
+      const ox = sx[i] * ri, oz = sz[i] * ri
       const h = this.collisionSystem.getGroundHit(x + ox, z + oz, fromY)
       if (!h) continue
       const plane = cy - (n.x * ox + n.z * oz) / ny

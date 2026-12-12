@@ -18,7 +18,7 @@ import type { PlayerStatsSystem } from '../PlayerStatsSystem'
 import type { GUI } from 'three/examples/jsm/libs/lil-gui.module.min.js'
 import { registerEditorPanel, addEditorPrintButton } from '../DebugGUIManager'
 import { AbilitySystem, type FieldServices, type PartyMember, type PlayerAbilityModifiers } from './AbilitySystem'
-import { FieldInteractableSystem } from './FieldInteractables'
+import { FieldInteractableSystem, type Interactable } from './FieldInteractables'
 import { ChoicePicker } from './ChoicePicker'
 import { AbilityHUD } from './AbilityHUD'
 import { CombatantStatus } from './StatusEffects'
@@ -238,13 +238,18 @@ export class AbilityRuntime {
    * and resolve castInField() at the impact beat. Casts that would fail outright
    * (blocked / no target) resolve immediately so the failure toast shows at once.
    */
-  private castFieldPresented(id: string): { ok: boolean; message: string } {
+  /** Field target mode: cast `id` on the targets the player picked (animated). */
+  castFieldOn(id: string, targets: Interactable[]): { ok: boolean; message: string } {
+    return this.castFieldPresented(id, targets)
+  }
+
+  private castFieldPresented(id: string, targets?: Interactable[]): { ok: boolean; message: string } {
     const a = this.abilities
     if (this.fieldCasting) return { ok: false, message: '' }
     const def = a.getDefinition(id)
-    const preview = this.presenter ? a.previewFieldTarget(id) : null
+    const preview = this.presenter ? a.previewFieldTarget(id, targets) : null
     if (!def || !preview || !this.presenter) {
-      const res = a.castInField(id)
+      const res = a.castInField(id, targets)
       return { ok: res.ok, message: res.messages.join(' ') }
     }
     const player = this.deps.player
@@ -261,7 +266,7 @@ export class AbilityRuntime {
       casterPos: player.getMesh().position.clone(),
       facing: this.facing(),
       targets: preview.self ? [] : preview.points,
-      onImpact: () => { a.castInField(id) },
+      onImpact: () => { a.castInField(id, targets) },
       onDone: unlock,
     })
     return { ok: true, message: '' }

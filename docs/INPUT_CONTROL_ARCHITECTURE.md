@@ -49,13 +49,17 @@ Three rules apply to every menu:
    Touch can press the icon directly.
 2. **No cancel button outside battle.** Each list ends with an explicit
    opt-out slot, such as `↩ Close`, `↩ Back` or `↩ Stay`. A dialogue tree ends
-   with a "Goodbye" choice. **Battle exception:** `L` / `B` steps back one menu
-   layer (target → ring → action bar → the previous party member's command);
-   the `↩ Back` slots stay for touch.
+   with a "Goodbye" choice. **Exceptions:**
+   - **Battle:** `L` / `B` / right click steps back one menu layer (target → ring
+     → action bar → the previous party member's command) and stops a looping AUTO.
+   - **Field target mode:** `L` / `B` / right click / `Esc` leaves target mode.
+
+   The `↩ Back` slots stay for touch.
 3. **Toggle to close.** A menu closes with the same control that opened it:
    `J`/`X`/⚡ for the Quick Menu, and `I`/`Y`/≡ for the Deep Menu. Neither
    opens in battle — items and abilities come from the `ITM` / `ABL` icons, and
-   in battle `J`/`X` opens the Macro picker (`MCR`) while `I`/`Y` toggles AUTO.
+   in battle `J`/`X` opens the Auto menu (`AUT`: Replay · Auto-Act · Set-Actions
+   · Macros), while `I`/`Y` do nothing.
 4. **No control legends.** Menus, prompts and HUD show no "K Confirm"-style
    helper text; continue prompts are a bare `▶` glyph (tappable on touch).
 
@@ -140,7 +144,7 @@ The core rule is still:
 
 - Party-vs-party turns (`docs/PARTY_AND_TURNS.md`). In the command phase each
   living party member, fastest first, gets the action bar (allies:
-  ATK ABL GRD ITM MCR; the Player also has TLK and ESC):
+  ATK ABL GRD ITM AUT; the Player also has TLK and ESC):
   1. ◀ ▶ highlights an action, then confirm.
   2. If the action needs a target and there is more than one candidate,
      ◀ ▶ cycles through them (enemies, or party members for heals / items)
@@ -148,10 +152,11 @@ The core rule is still:
 - `ITM` / `ABL` open the battle rings centred on that member (the Player's
   battle loadout, or the ally's own abilities).
 - `L` / `B` steps back: target → ring → action bar → the previous member's
-  command (popped from the queue). With AUTO on, `L` / `B` turns AUTO off.
-- `J` / `X` / `MCR` opens the Macro picker (◀ ▶ + confirm runs one for the
-  remaining members). `I` / `Y` / the `AUTO` badge repeats the last macro
-  every round.
+  command (popped from the queue). While AUTO loops, `L` / `B` / right click
+  stops it.
+- `J` / `X` / `AUT` opens the Auto menu: Replay · Auto-Act · Set-Actions ·
+  Macros (nested). The chosen mode repeats every round until it is stopped
+  (`docs/PARTY_AND_TURNS.md`). There is no separate AUTO badge.
 - Changing target (◀ ▶) sweeps the camera onto the new enemy and moves the
   ground target marker.
 - Escape is a normal battle-bar action (`ESC`).
@@ -174,7 +179,8 @@ The core rule is still:
 
 | Context | Keys |
 |---|---|
-| Navigation | `WASD` move · `Shift` run · `K` talk / confirm · `L` fight · `J` Quick Menu · `I` Deep Menu · `O` / `U` next / previous leader · `Enter` pause |
+| Navigation | `WASD` move (runs by default) · hold `Shift` walk · `K` talk / confirm · `L` fight · `J` Quick Menu · `I` Deep Menu · `O` / `U` next / previous leader · `Enter` pause · `Esc` release mouse look |
+| Field target mode | `A/D` (or `W/S`) target · `K` select (casts at once when only one target is allowed) · `K` on CAST casts · `L` / `Esc` / `J` back |
 | Quick menu | `A/D` slot · `W/S` ring · `K` use · `J` close |
 | System Menu | `A/D` card · `W/S` row · `K` select · `I` close · `Q/E` turn the PARTY model |
 | Save slots | `W/S` slot · `K` record / load / confirm · `L` or `Esc` back |
@@ -194,13 +200,14 @@ Listener order:
 
 ### Mouse
 
-Navigation gameplay:
-
-- Move mouse: camera look
-- Left click: `TALK`
-- Right click: `FIGHT`
-
-Mouse clicks only trigger `TALK` / `FIGHT` during gameplay navigation.
+- **Move mouse:** camera look, only while the pointer is captured.
+  - `Esc` releases the pointer (browser default) and the camera stops following the mouse.
+  - A left click in the open field that has nothing to talk to or pick up captures the pointer again.
+- **Left click = `K` everywhere:** talk, pick up, continue dialogue, battle confirm, ring use, menu select, target mode select or cast.
+- **Right click = `L` everywhere:** battle back, stop AUTO, leave target mode, and in the field, fight.
+- **How it's wired:** `main.ts onCanvasMouseDown` presses a virtual `K` / `L` key, so mouse and keyboard reach the same consumers.
+  - It only listens on the game canvas. Overlay buttons and chips keep their own click handlers.
+  - Freeview (debug) keeps its click-to-pick tools.
 
 ### Gamepad
 
@@ -289,9 +296,12 @@ Tune it live in the debug editor (F2): **Camera › 🎮 Gamepad look** has spee
 
 ### Mouse flow
 
-1. Left click tries `DialogueManager.handleActionButton()`.
-2. Right click tries `BattleSystem.handleAttackButton()`.
-3. These only apply while navigation gameplay is active.
+1. A left click while a modal is open (battle, dialogue, rings, menus, pickup,
+   chooser, target mode) presses a virtual `K`.
+2. In the open field it tries talk (`DialogueManager.handleActionButton`), then
+   pick up. If neither applies, it captures the pointer for mouse look when that
+   is off, or presses `K` when it is on.
+3. A right click presses a virtual `L`. The context menu is suppressed.
 
 ---
 
@@ -396,7 +406,7 @@ Whenever input changes, verify all of these:
 - `L` / `B` starts a fight near an enemy.
 - `J` / `X` / ⚡ opens and closes the Quick Menu in the field and in dialogue
   (items + abilities, ring visible in the dialogue shot). In battle `J` / `X`
-  opens the Macro picker and `I` / `Y` toggles AUTO.
+  opens the Auto menu and `I` / `Y` do nothing.
 - In battle, `L` / `B` steps back target → ring → action bar → previous member.
 - `W` / `S` (▲ ▼) switches between the Items and Abilities rings.
 - `I` / `Y` / ≡ opens and closes the system Menu. The ABILITIES card tree

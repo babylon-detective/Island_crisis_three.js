@@ -348,24 +348,12 @@ export class CameraManager {
       this.lastMouseY = null
     })
 
-    // Pointer lock for third-person camera (desktop only — mobile doesn't support it)
+    // Pointer lock = mouse look (desktop only — mobile doesn't support it).
+    // Esc releases it (browser default) and the camera then ignores the mouse.
+    // main.ts re-captures it on a left click that nothing else consumed
+    // (talk / pick up / confirm come first) via requestMouseLook().
     if (!isTouchDevice) {
-      this.container.addEventListener('click', () => {
-        if (this.currentMode === 'thirdperson') {
-          this.container.requestPointerLock().catch(() => {})
-        }
-      })
-
       document.addEventListener('pointerlockchange', this.onPointerLockChange.bind(this))
-
-      // Auto-request pointer lock if starting in thirdperson mode
-      if (this.currentMode === 'thirdperson') {
-        setTimeout(() => {
-          if (this.currentMode === 'thirdperson' && document.pointerLockElement !== this.container) {
-            this.container.requestPointerLock().catch(() => {})
-          }
-        }, 100)
-      }
     }
 
     window.addEventListener('resize', this.handleResize.bind(this))
@@ -496,7 +484,21 @@ export class CameraManager {
   }
 
   private onPointerLockChange(): void {
-    // No-op — kept for potential future use
+    // Forget the last manual position so a later unlock/relock starts clean
+    this.lastMouseX = null
+    this.lastMouseY = null
+  }
+
+  /** True while the pointer is captured and mouse movement turns the camera. */
+  public isMouseLook(): boolean {
+    return document.pointerLockElement === this.container
+  }
+
+  /** Capture the pointer for mouse look (third-person only; needs a user gesture). */
+  public requestMouseLook(): void {
+    if ('ontouchstart' in window) return
+    if (this.currentMode !== 'thirdperson' || this.isMouseLook()) return
+    this.container.requestPointerLock()?.catch?.(() => {})
   }
 
   // ============================================================================
@@ -515,6 +517,9 @@ export class CameraManager {
     if (document.pointerLockElement === this.container) {
       movementX = event.movementX || 0
       movementY = event.movementY || 0
+    } else if (!('ontouchstart' in window)) {
+      // Desktop without pointer lock (Esc pressed): mouse look is off
+      return
     } else {
       if (this.lastMouseX === null || this.lastMouseY === null) {
         this.lastMouseX = event.clientX
@@ -790,6 +795,11 @@ export class CameraManager {
 
   public getThirdPersonYaw(): number {
     return this.tpYaw
+  }
+
+  /** Place the third-person camera at this orbit yaw (0 = behind a player facing −z). */
+  public setThirdPersonYaw(yaw: number): void {
+    this.tpYaw = yaw
   }
 
   /** Debug-only: get orbit controls for freeview. */

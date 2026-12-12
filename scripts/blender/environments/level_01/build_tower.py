@@ -22,6 +22,8 @@ Objects (Building collection; each loose part becomes one collider):
   Tower_Trim            ornament (ablaq voussoirs, lattice, muqarnas, stars, turrets) — no collider
   Tower_Neon            thin emissive lines — no collider
   Tower_Lanterns        hanging lanterns (F1-F3, roof kiosk) — no collider
+  Tower_Thresholds      two stone steps outside every ground-floor arch (slab sits
+                        0.45-0.75 m above the terrain; risers here are <= 0.25 m)
   LIGHT_tower_*         Empties with ic_light_* props: the runtime lantern lights
 Earlier generated building objects (rebuild_building.py output) are deleted; the
 originals stay in HIDDEN. Run generate_terrain.py and sync_colliders.py afterwards.
@@ -133,7 +135,8 @@ def build(m):
                                 "Tower_Screens", "Tower_Slabs", "Tower_Wellrails", "Tower_Columns",
                                 "Tower_Cornice", "Tower_Parapet", "Tower_Kiosk", "Tower_Dome",
                                 "Tower_Stair_F0", "Tower_Stair_F1", "Tower_Stair_F2", "Tower_Stair_F3",
-                                "Tower_StairCore", "Tower_Trim", "Tower_Neon", "Tower_Lanterns")}
+                                "Tower_StairCore", "Tower_Trim", "Tower_Neon", "Tower_Lanterns",
+                                "Tower_Thresholds")}
     trim, neon = B["Tower_Trim"], B["Tower_Neon"]
     T = m["wall_t"]
     F = frames(m)
@@ -220,6 +223,18 @@ def build(m):
                                  [(px1 - 0.5, sill), (px1, sill), (px1, pz1), (px1 - 0.5, pz1)],
                                  [(px0, pz1 - 0.6), (px1, pz1 - 0.6), (px1, pz1), (px0, pz1)]):
                         fr.prism(trim, poly, 0.0, 0.35, "Stone_Dark")
+            # thresholds: two steps down from the floor slab to the terrain in front
+            # of each arch (the outdoor stair covers the middle east arch: skip it)
+            if si == 0:
+                for bi, o in enumerate(ops):
+                    if side == "E" and bi == 1:
+                        continue
+                    c, w = o["c"], o["w"]
+                    for k_, (d0, d1, drop) in enumerate(((0.0, 0.8, 0.22), (0.8, 1.6, 0.44))):
+                        half = w / 2 - 0.1 + 0.15 * k_          # lower step a little wider
+                        fr.prism(B["Tower_Thresholds"],
+                                 [(c - half, zb - 1.5), (c + half, zb - 1.5), (c + half, zb - drop), (c - half, zb - drop)],
+                                 d0, d1, "Stone_Dark")
             # arcade spandrel stars between arches
             if si == 0:
                 for a_, b_ in zip(ops, ops[1:]):

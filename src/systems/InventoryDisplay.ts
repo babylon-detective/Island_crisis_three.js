@@ -203,6 +203,13 @@ export class InventoryDisplay {
   public setSoundSystem(sound: SoundSystem): void { this.soundSystem = sound }
   public setPlayerStats(stats: PlayerStatsSystem): void { this.playerStats = stats }
   public setAbilitySource(source: QuickAbilitySource): void { this.abilitySource = source }
+
+  /**
+   * Field target mode hook: given a field ability id, enter aiming and return
+   * true, or return false to cast it straight away (self / area / NPC verbs).
+   */
+  private fieldTargeter: ((abilityId: string) => boolean) | null = null
+  public setFieldTargeter(fn: (abilityId: string) => boolean): void { this.fieldTargeter = fn }
   public getAbilitySource(): QuickAbilitySource | null { return this.abilitySource }
   public setItemEffectHook(fn: (effects: Array<{ stat: string; value: number }>) => void): void { this.itemEffectHook = fn }
 
@@ -586,6 +593,8 @@ export class InventoryDisplay {
     if (!this.abilitySource) return
     // Close first so the world unfreezes and the cast plays out in view.
     this.close()
+    // Abilities that aim at things go through target mode (choose, then cast)
+    if (this.fieldTargeter?.(entry.id)) return
     const res = this.abilitySource.castField(entry.id)
     this.soundSystem?.playUISfx(res.ok ? 'confirm' : 'dud')
   }

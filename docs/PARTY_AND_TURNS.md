@@ -138,26 +138,34 @@ round:  [party side, enemy side]   (enemy side first after an ambush)
 The values above are in `src/systems/party/CombatStats.ts`, as `ENEMY_STATS` and
 `TURN_TUNING`.
 
-## Macros and AUTO
+## Auto menu: Replay, Auto-Act, Set-Actions and Macros
 
-A macro is one round of commands for the whole party. It's stored in
-`party/MacroConfig.ts` (localStorage `island-crisis.macros_v1`) and has 4 slots.
-Each slot lists an entry per member: `{ kind, ref, target }`.
+There is one **Auto** command in battle: `J` / gamepad `X` / the `AUT` icon (🔁). It opens a
+chip row:
 
-**What each member can do:**
-- `kind`: attack, ability, item or guard.
-- `target` rule: Focus, Weakest foe, Toughest foe, Weakest ally or Self.
+| Entry | What repeats every round |
+|---|---|
+| ⟲ **Replay** | The party's last round chosen by hand. Everyone acts as before. It's kept in localStorage (`island-crisis.replay_v1`), so it carries across battles. With nothing recorded yet, it falls back to Auto-Act. |
+| ✦ **Auto-Act** | Each member decides for itself: revive a fallen ally, else heal an ally below 35% HP, else the strongest usable damaging ability on the weakest enemy, else ATK. |
+| ✎ **Set-Actions** | Pick every member's command once with the normal command bar. That round runs right away, and so does every round after it. Back on the first member leaves Set-Actions. |
+| 🎛 **Macros** | Opens a nested row with the 4 Deep Menu macros. The chosen macro repeats. |
 
-**Editing:** use the Deep Menu **MACRO** card.
-- MACRO 1–4 picks the slot and NAME picks a name.
-- Each member has three rows: DO, WITH and TARGET.
-- A WITH row shows a warning when the ability costs more EP than that member can hold.
+**While a mode loops:**
+- The status line pulses `🔁 AUTO · <mode>`, and the command bar is hidden.
+- `L` / `B` / right click stops it. A round that's already resolving still finishes, and the next command phase is manual.
+- AUTO always ends with the battle.
+- Commands are rebuilt every round from rules, using the same fallback as macros: an entry that can't be used (not enough EP, the item is gone, no one fallen) becomes ATK on the focused enemy.
+- Replay and Set-Actions store an ally they healed as `targetMember`, and they reuse that target while the ally can still take it.
 
-**In battle:**
-- `J` / `X` / `MCR` opens the macro picker. The chosen macro fills the commands of every member who hasn't chosen yet, then the round runs.
-- An entry that can't be used right now falls back to ATK on the focused enemy. That covers missing EP, an item that's gone, or a target that doesn't fit.
-- `I` / `Y` / the `AUTO` badge toggles AUTO, which runs the last macro at the start of every party command phase.
-- `L` / `B` turns AUTO off.
+**Macros** (`party/MacroConfig.ts`, localStorage `island-crisis.macros_v1`):
+- There are 4 slots, each with one entry per member: `{ kind, ref, target }`.
+- `kind` is attack, ability, item or guard.
+- `target` is one of Focus, Weakest foe, Toughest foe, Weakest ally or Self.
+
+You edit them in the Deep Menu **MACRO** card:
+- MACRO 1–4 picks the slot, and NAME picks a name.
+- Each member has a DO, a WITH and a TARGET row.
+- WITH warns when the ability costs more EP than that member can hold.
 
 ## Code map
 
@@ -165,7 +173,8 @@ Each slot lists an entry per member: `{ kind, ref, target }`.
 |---|---|
 | Ally definitions, roster, persistence | `src/systems/party/PartyRoster.ts` |
 | Stats, hit, damage, initiative | `src/systems/party/CombatStats.ts` |
-| Macros, MACRO card | `src/systems/party/MacroConfig.ts`, `MacroMenuCard.ts` |
+| Macros, Replay plan, MACRO card | `src/systems/party/MacroConfig.ts`, `MacroMenuCard.ts` |
+| Auto menu and loop (`AutoMode`, `autoActCommand`, `planFromCommands`) | `src/systems/BattleSystem.ts` (Auto menu section) |
 | Round engine, actions, staging, party panel | `src/systems/BattleSystem.ts` (round engine and action sections) |
 | Per-caster EP / targets | `AbilitySystem.castInBattle(id, ctx, casterId)`, `checkUsable(id, ctx, casterId)` |
 | Ally ring | `InventoryDisplay.open(..., { anchor, abilityEntries, epLabel })` |
