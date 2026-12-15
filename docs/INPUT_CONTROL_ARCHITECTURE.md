@@ -206,7 +206,9 @@ Listener order:
 - **Left click = `K` everywhere:** talk, pick up, continue dialogue, battle confirm, ring use, menu select, target mode select or cast.
 - **Right click = `L` everywhere** (trackpad: two-finger click or Ctrl+click): battle back, stop AUTO, leave target mode, and in the field, fight.
 - **How it's wired:** `main.ts onCanvasMouseDown` presses a virtual `K` / `L` key, so mouse and keyboard reach the same consumers.
-  - It only listens on the game canvas. Overlay buttons and chips keep their own click handlers.
+  - It listens on the game container, which is also the pointer-lock target: while the mouse is captured, the browser delivers every click there (never to the canvas). Uncaptured, only clicks on the canvas count, so overlay buttons and chips keep their own click handlers.
+  - Field order: left click tries talk, then pick up, then `K`; right click tries fight, then `L`.
+  - Trackpad: a one-finger click / tap is a left click; a two-finger click / tap or Ctrl+click is a right click.
   - Freeview (debug) keeps its click-to-pick tools.
 
 ### Gamepad

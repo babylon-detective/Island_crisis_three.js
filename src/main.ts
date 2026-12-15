@@ -3933,10 +3933,12 @@ void main() {
     // Click handler for objects
     // Mouse buttons mirror the keyboard: left = K (confirm / talk / pick up /
     // advance / select), right = L (back / cancel / fight). See onCanvasMouseDown.
-    this.renderer.domElement.addEventListener('mousedown', this.onCanvasMouseDown.bind(this))
+    // Listen on the container: it is the pointer-lock target, so while the mouse
+    // is captured every click is delivered to it (never to the canvas).
+    this.container.addEventListener('mousedown', this.onCanvasMouseDown.bind(this))
     this.renderer.domElement.addEventListener('click', this.onCanvasClick.bind(this))
-    this.renderer.domElement.addEventListener('contextmenu', this.onCanvasContextMenu.bind(this))
-    this.renderer.domElement.addEventListener('pointerdown', (event) => {
+    this.container.addEventListener('contextmenu', this.onCanvasContextMenu.bind(this))
+    this.container.addEventListener('pointerdown', (event) => {
       this.setActiveInputMode(event.pointerType === 'touch' ? 'touch' : 'mouse')
     })
     this.renderer.domElement.addEventListener('touchstart', () => {
@@ -4159,7 +4161,7 @@ void main() {
     document.dispatchEvent(new KeyboardEvent('keydown', { code, key, bubbles: true, cancelable: true }))
     window.setTimeout(() => {
       document.dispatchEvent(new KeyboardEvent('keyup', { code, key, bubbles: true, cancelable: true }))
-    }, 90)
+    }, 120)
   }
 
   /**
@@ -4170,12 +4172,23 @@ void main() {
    */
   private onCanvasMouseDown(event: MouseEvent): void {
     if (event.button !== 0 && event.button !== 2) return
+    // Captured: every click belongs to the game. Uncaptured: only clicks on the
+    // 3D view itself (overlay buttons / chips keep their own click handlers).
+    const captured = document.pointerLockElement === this.container
+    if (!captured && event.target !== this.renderer.domElement) return
     if ('ontouchstart' in window && (event as PointerEvent).pointerType === 'touch') return
     if (!this.gameplayInputEnabled || this.cameraManager?.getCurrentMode() === 'freeview') return
     this.setActiveInputMode('mouse')
     event.preventDefault()
 
+    const modal = !!(this.battleSystem?.isBattleActive() || this.dialogueManager?.isDialogueActive()
+      || this.inventoryDisplay?.isInventoryActive() || this.menuSystem?.isMenuActive()
+      || this.itemPickupSystem?.isBusy() || this.abilityRuntime?.picker?.isOpen()
+      || this.fieldTargetMode?.isActive())
+
+    // Right click / two-finger click or tap / Ctrl+click = L
     if (event.button === 2 || (event.button === 0 && event.ctrlKey)) {
+      if (!modal && this.handleMouseNavigationAction('fight')) return
       this.pressVirtualKey('KeyL')
       return
     }
@@ -4183,10 +4196,6 @@ void main() {
     // The click is the user gesture the browser needs to capture the pointer
     if (!this.cameraManager.isMouseLook() || !document.pointerLockElement) this.cameraManager.requestMouseLook()
 
-    const modal = !!(this.battleSystem?.isBattleActive() || this.dialogueManager?.isDialogueActive()
-      || this.inventoryDisplay?.isInventoryActive() || this.menuSystem?.isMenuActive()
-      || this.itemPickupSystem?.isBusy() || this.abilityRuntime?.picker?.isOpen()
-      || this.fieldTargetMode?.isActive())
     if (!modal) {
       // Field: talk / pick up directly, otherwise whatever K does
       if (this.handleMouseNavigationAction('talk')) return

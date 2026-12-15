@@ -27,8 +27,10 @@ character, animation, collision, and shader pipelines.
 
 The gameplay camera is a single third-person follow camera; there is no
 camera-cycle button (`C` / gamepad `R3` are not bound) and no scroll zoom.
-Mouse (pointer lock — click the canvas, `Esc` releases), the right stick or a
-touch drag rotate it. Free View is a debug-only camera reachable from the
+The mouse / trackpad (pointer lock from the start; `Esc` stops mouse look, a
+click resumes it), the right stick or a touch drag rotate it. Left click (trackpad
+click / tap) = `K`: talk, pick up, confirm. Right click (two-finger click / tap,
+Ctrl+click) = `L`: fight, back. Free View is a debug-only camera reachable from the
 browser console (`switchCamera('freeview')`).
 
 ### Player Movement

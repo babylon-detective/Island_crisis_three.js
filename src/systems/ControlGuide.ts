@@ -37,14 +37,13 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
   keyboard: [
     {
       title: 'Exploring',
+      note: 'Left click (one-finger click or tap on a trackpad) does everything K does; right click (two-finger click or tap, or Ctrl+click) does everything L does — in every menu and in battle.',
       rows: [
         { keys: ['W', 'A', 'S', 'D'], action: 'Move' },
         { keys: ['Shift'], action: 'Walk (hold while moving; you run by default)' },
-        { keys: ['Mouse'], action: 'Look around (Esc stops it, click the game to resume)' },
-        { keys: ['K'], action: 'Talk · pick up · confirm' },
-        { keys: ['L'], action: 'Fight (when an enemy is close)' },
-        { keys: ['Left click'], action: 'Same as K: talk · pick up · confirm (trackpad click too)' },
-        { keys: ['Right click'], action: 'Same as L: fight · back (two-finger click or Ctrl+click on a trackpad)' },
+        { keys: ['Mouse', '/', 'Trackpad'], action: 'Look around (Esc stops it, click the game to resume)' },
+        { keys: ['K', '/', 'Left click'], action: 'Talk · pick up · confirm (trackpad: click or tap)' },
+        { keys: ['L', '/', 'Right click'], action: 'Fight when an enemy is close (trackpad: two-finger click or tap, Ctrl+click)' },
         { keys: ['X', '/', 'J'], action: 'Open / close the ⚡ Quick Menu' },
         { keys: ['Z', '/', 'I'], action: 'Open / close the Deep Menu' },
         { keys: ['O', '/', 'U'], action: 'Next / previous party leader — you take their body and field kit (2+ in the party)' },
@@ -61,9 +60,9 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['W A S D → wall'], action: 'Push: walk into a wall or heavy object to push against it; you slide along walls instead of climbing them' },
         { keys: ['Deep water'], action: 'Swim: walk into deep water to swim, walk out onto land to stand again' },
         { keys: ['Walk off'], action: 'Fall & land: step off a ledge and you fall and land on your own' },
-        { keys: ['Near person'], action: 'A TALK prompt appears — K to talk' },
-        { keys: ['Near enemy'], action: 'A FIGHT prompt appears — L to fight; hostile enemies may also start a battle themselves' },
-        { keys: ['Near item'], action: 'A ! prompt appears — K to pick it up' },
+        { keys: ['Near person'], action: 'A TALK prompt appears — K or left click to talk' },
+        { keys: ['Near enemy'], action: 'A FIGHT prompt appears — L or right click to fight; hostile enemies may also start a battle themselves' },
+        { keys: ['Near item'], action: 'A ! prompt appears — K or left click to pick it up' },
       ],
     },
     {
@@ -72,7 +71,7 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
       rows: [
         { keys: ['A', '/', 'D'], action: 'Spin the ring to the previous / next slot' },
         { keys: ['W', '/', 'S'], action: 'Slide to the Abilities / Items ring' },
-        { keys: ['K'], action: 'Use the highlighted item or ability' },
+        { keys: ['K', '/', 'Left click'], action: 'Use the highlighted item or ability (an aimed ability then opens target mode)' },
         { keys: ['X', '/', 'J'], action: 'Close (or choose ↩ Close)' },
       ],
     },
@@ -81,7 +80,7 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
       rows: [
         { keys: ['A', '/', 'D'], action: 'Previous / next card' },
         { keys: ['W', '/', 'S'], action: 'Move between rows' },
-        { keys: ['K'], action: 'Select · expand · toggle' },
+        { keys: ['K', '/', 'Left click'], action: 'Select · expand · toggle' },
         { keys: ['Z', '/', 'I'], action: 'Close' },
         { keys: ['LOADOUT', '+', 'K'], action: 'On LOOP / LIST: switch Field ⇄ Battle, Items → Abilities → Equip' },
         { keys: ['K', 'on entry'], action: 'Show ★ / hide ☆ it in that menu (max 8) · equip a weapon' },
@@ -92,9 +91,18 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
       ],
     },
     {
+      title: '✦ Aiming a field ability',
+      note: 'Abilities that act on things (Fire on a dead tree, Frost on water…) let you choose targets first.',
+      rows: [
+        { keys: ['A', '/', 'D'], action: 'Highlight a target (or point at it with the mouse after Esc)' },
+        { keys: ['K', '/', 'Left click'], action: 'Select it — with enough EP select several, then CAST' },
+        { keys: ['L', '/', 'Esc', '/', 'Right click'], action: 'Back to the abilities ring (nothing spent)' },
+      ],
+    },
+    {
       title: 'Talking',
       rows: [
-        { keys: ['K'], action: 'Continue · choose the highlighted reply' },
+        { keys: ['K', '/', 'Left click'], action: 'Continue · choose the highlighted reply' },
         { keys: ['W', '/', 'S'], action: 'Highlight a reply' },
         { keys: ['A', '/', 'D'], action: 'Talk to another person in the group' },
         { keys: ['X', '/', 'J'], action: 'Quick Menu (use items or abilities mid-conversation)' },
@@ -105,8 +113,8 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
       rows: [
         { keys: ['K', 'Keeper'], action: 'Talk to the glowing white Keeper: Record · Remember · Rest' },
         { keys: ['W', '/', 'S'], action: 'Highlight a slot (1–5)' },
-        { keys: ['K'], action: 'Record / load it · confirm Overwrite? / Return?' },
-        { keys: ['L', '/', 'Esc'], action: 'Back · ↩ Back closes the list' },
+        { keys: ['K', '/', 'Left click'], action: 'Record / load it · confirm Overwrite? / Return?' },
+        { keys: ['L', '/', 'Esc', '/', 'Right click'], action: 'Back · ↩ Back closes the list' },
         { keys: ['CONTINUE'], action: 'Title screen: pick a slot to resume (START is a new journey)' },
       ],
     },
@@ -115,9 +123,9 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
       note: 'Each party member picks a command (fastest first), then everything plays out by speed. The enemy side then answers.',
       rows: [
         { keys: ['A', '/', 'D'], action: 'Highlight an action (W / S also work)' },
-        { keys: ['K'], action: 'Choose it · ITM opens Items · ABL opens that member’s Abilities' },
+        { keys: ['K', '/', 'Left click'], action: 'Choose it · ITM opens Items · ABL opens that member’s Abilities' },
         { keys: ['A', '/', 'D'], action: 'Pick the target — an enemy, or a party member for heals / items' },
-        { keys: ['L'], action: 'Back one step: target → ring → actions → previous member' },
+        { keys: ['L', '/', 'Right click'], action: 'Back one step: target → ring → actions → previous member' },
         { keys: ['X', '/', 'J'], action: 'Auto menu (AUT): Replay · Auto-Act · Set-Actions · Macros — repeats every round' },
         { keys: ['L', '/', 'Right click'], action: 'Stop AUTO (back to choosing commands)' },
         { keys: ['K', 'K', 'K'], action: 'Tap quickly to fast-forward the actions' },
