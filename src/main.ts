@@ -3975,13 +3975,15 @@ void main() {
           }
           break
         case 'j':
-          // J (gamepad X) — quick-menu ring: Items + Abilities tiers. Same key closes it.
+        case 'x':
+          // J or X (gamepad X) — quick-menu ring: Items + Abilities tiers. Same key closes it.
           if (!event.repeat && !(event.target instanceof HTMLInputElement) && this.toggleQuickMenu('keyboard')) {
             event.preventDefault()
           }
           break
         case 'i':
-          // I (gamepad Y) — system Menu. Same key closes it.
+        case 'z':
+          // I or Z (gamepad Y) — system Menu. Same key closes it.
           if (!event.repeat && !(event.target instanceof HTMLInputElement) && this.toggleSystemMenu('keyboard')) {
             event.preventDefault()
           }
@@ -4161,9 +4163,10 @@ void main() {
   }
 
   /**
-   * Left click = everything K does; right click = everything L does (back /
-   * cancel AUTO / leave target mode / fight). In the open field with nothing to
-   * talk to or pick up, a left click re-captures mouse look after Esc released it.
+   * Left click / trackpad click = everything K does; right click (two-finger
+   * click, Ctrl+click on a trackpad) = everything L does (back / cancel AUTO /
+   * leave target mode / fight). A left click also turns mouse look back on
+   * after Esc released it.
    */
   private onCanvasMouseDown(event: MouseEvent): void {
     if (event.button !== 0 && event.button !== 2) return
@@ -4172,21 +4175,22 @@ void main() {
     this.setActiveInputMode('mouse')
     event.preventDefault()
 
-    if (event.button === 2) {
+    if (event.button === 2 || (event.button === 0 && event.ctrlKey)) {
       this.pressVirtualKey('KeyL')
       return
     }
+
+    // The click is the user gesture the browser needs to capture the pointer
+    if (!this.cameraManager.isMouseLook() || !document.pointerLockElement) this.cameraManager.requestMouseLook()
 
     const modal = !!(this.battleSystem?.isBattleActive() || this.dialogueManager?.isDialogueActive()
       || this.inventoryDisplay?.isInventoryActive() || this.menuSystem?.isMenuActive()
       || this.itemPickupSystem?.isBusy() || this.abilityRuntime?.picker?.isOpen()
       || this.fieldTargetMode?.isActive())
-    if (!modal && !this.cameraManager.isMouseLook()) {
-      // Talk / pick up take priority; otherwise the click re-captures mouse look.
+    if (!modal) {
+      // Field: talk / pick up directly, otherwise whatever K does
       if (this.handleMouseNavigationAction('talk')) return
       if (this.itemPickupSystem?.handleActionButton('mouse')) return
-      this.cameraManager.requestMouseLook()
-      return
     }
     this.pressVirtualKey('KeyK')
   }

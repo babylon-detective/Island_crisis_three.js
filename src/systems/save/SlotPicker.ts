@@ -174,7 +174,7 @@ class SlotPickerController {
   private handleKey(e: KeyboardEvent): void {
     const code = e.code
     const handled = ['ArrowUp', 'ArrowDown', 'KeyW', 'KeyS', 'Enter', 'Space', 'KeyK', 'KeyL', 'Escape', 'Backspace',
-      'ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'KeyJ', 'KeyI', 'Tab'].includes(code)
+      'ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD', 'KeyJ', 'KeyI', 'KeyX', 'KeyZ', 'Tab'].includes(code)
     // Swallow everything while open so nothing reaches gameplay / the title menu.
     e.stopImmediatePropagation()
     if (handled) e.preventDefault()

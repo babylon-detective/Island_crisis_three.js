@@ -530,7 +530,7 @@ export class PlayerController {
     }
 
     // Prevent default for game keys
-    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyI', 'KeyJ', 'KeyK', 'KeyL', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
+    if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyI', 'KeyJ', 'KeyK', 'KeyL', 'KeyX', 'KeyZ', 'ShiftLeft', 'ShiftRight'].includes(event.code)) {
       event.preventDefault()
     }
 

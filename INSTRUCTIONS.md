@@ -65,10 +65,10 @@ that opened it. In battle, `L` / `B` steps back one menu layer.
 
 | Keyboard | Gamepad | Touch | Action |
 |---|---|---|---|
-| **K** | **A** | A button / tap item | Universal confirm: talk, continue, pick up, use highlighted entry |
-| **L** | **B** | B button | Fight (start a battle near an enemy) · in battle: back one layer |
-| **J** | **X** | ⚡ | Toggle **Quick Menu**: Items ring + Abilities ring (field and dialogue; not battle) |
-| **I** | **Y** | ≡ | Toggle **Deep Menu** (VITALS · PARTY · COMBAT · ABILITIES · LOADOUT · MACRO · ACTIONS cards; not battle) |
+| **K** / left click | **A** | A button / tap item | Universal confirm: talk, continue, pick up, use highlighted entry |
+| **L** / right click | **B** | B button | Fight (start a battle near an enemy) · in battle: back one layer |
+| **X** or **J** | **X** | ⚡ | Toggle **Quick Menu**: Items ring + Abilities ring (field and dialogue; not battle) |
+| **Z** or **I** | **Y** | ≡ | Toggle **Deep Menu** (VITALS · PARTY · COMBAT · ABILITIES · LOADOUT · MACRO · ACTIONS cards; not battle) |
 | **O / U** | **RB / LB** | leader chip ⇄ | Next / previous **party leader** in the field (2+ members): you take that member's body and field kit |
 | **A / D**, ← → | ◀ ▶ | swipe / ◀ ▶ | Move highlight: ring slot, Menu card, battle action or target |
 | **W / S**, ↑ ↓ | ▲ ▼ | swipe / ▲ ▼ | Switch ring tier, Menu row, dialogue choice |
@@ -94,9 +94,9 @@ and items). `L` / `B` steps back a layer, and from the action bar back to the
 previous member. When everyone has chosen, all commands play out in speed
 order, misses included, and then the enemy side answers, each enemy attacking a
 party member. The faster side (average SPD + a roll; whoever started the fight
-gets a bonus) acts first. `J` / `X` / `MCR` runs a saved **macro** (one round of
-commands, edited in the Deep Menu MACRO card), and `I` / `Y` / `AUTO` repeats the
-last macro every round. ATK dashes in (melee / unarmed) or fires from place
+gets a bonus) acts first. `X` or `J` / gamepad `X` / `AUT` opens the **Auto** menu
+(Replay · Auto-Act · Set-Actions · Macros edited in the Deep Menu MACRO card); the
+chosen mode repeats every round until `L` / `B` / right click stops it. ATK dashes in (melee / unarmed) or fires from place
 (ranged weapon); spells and items are used in place with their own animation
 and GLSL VFX. A fallen ally skips turns until revived (Phoenix Down, Revive);
 after a win fallen allies return with 1 HP. If the whole party falls it's

@@ -164,7 +164,7 @@ export class FieldTargetMode {
     if (code === 'KeyA' || code === 'ArrowLeft' || code === 'KeyW' || code === 'ArrowUp') this.navigate(-1)
     else if (code === 'KeyD' || code === 'ArrowRight' || code === 'KeyS' || code === 'ArrowDown') this.navigate(1)
     else if ((code === 'KeyK' || code === 'Enter' || code === 'Space') && !e.repeat) this.confirm()
-    else if ((code === 'KeyL' || code === 'Escape' || code === 'Backspace' || code === 'KeyJ') && !e.repeat) this.back()
+    else if ((code === 'KeyL' || code === 'Escape' || code === 'Backspace' || code === 'KeyJ' || code === 'KeyX') && !e.repeat) this.back()
     else handled = false
     if (handled) {
       e.preventDefault()

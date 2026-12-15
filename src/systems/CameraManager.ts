@@ -199,6 +199,8 @@ export class CameraManager {
 
   // Mouse tracking
   private lastMouseX: number | null = null
+  /** Desktop mouse look: on by default, off after Esc releases the pointer, back on with a click. */
+  private mouseLookEnabled = true
   private lastMouseY: number | null = null
 
   // Transition properties
@@ -348,12 +350,19 @@ export class CameraManager {
       this.lastMouseY = null
     })
 
-    // Pointer lock = mouse look (desktop only — mobile doesn't support it).
-    // Esc releases it (browser default) and the camera then ignores the mouse.
-    // main.ts re-captures it on a left click that nothing else consumed
-    // (talk / pick up / confirm come first) via requestMouseLook().
+    // Mouse look (desktop): the mouse turns the camera from the start; the pointer
+    // is captured when the browser allows it. Esc releases the pointer and turns
+    // mouse look off; any left click on the game (main.ts onCanvasMouseDown →
+    // requestMouseLook) turns it back on.
     if (!isTouchDevice) {
       document.addEventListener('pointerlockchange', this.onPointerLockChange.bind(this))
+      if (this.currentMode === 'thirdperson') {
+        setTimeout(() => {
+          if (this.currentMode === 'thirdperson' && document.pointerLockElement !== this.container) {
+            this.container.requestPointerLock()?.catch?.(() => {})
+          }
+        }, 100)
+      }
     }
 
     window.addEventListener('resize', this.handleResize.bind(this))
@@ -487,17 +496,23 @@ export class CameraManager {
     // Forget the last manual position so a later unlock/relock starts clean
     this.lastMouseX = null
     this.lastMouseY = null
+    // Losing the lock (Esc) turns mouse look off until the next click
+    if (document.pointerLockElement !== this.container) this.mouseLookEnabled = false
   }
 
-  /** True while the pointer is captured and mouse movement turns the camera. */
+  /** True while mouse movement turns the camera (desktop). */
   public isMouseLook(): boolean {
-    return document.pointerLockElement === this.container
+    return this.mouseLookEnabled
   }
 
-  /** Capture the pointer for mouse look (third-person only; needs a user gesture). */
+  /** Turn mouse look on and capture the pointer (third-person only; needs a user gesture). */
   public requestMouseLook(): void {
     if ('ontouchstart' in window) return
-    if (this.currentMode !== 'thirdperson' || this.isMouseLook()) return
+    if (this.currentMode !== 'thirdperson') return
+    this.mouseLookEnabled = true
+    if (document.pointerLockElement === this.container) return
+    this.lastMouseX = null
+    this.lastMouseY = null
     this.container.requestPointerLock()?.catch?.(() => {})
   }
 
@@ -517,8 +532,8 @@ export class CameraManager {
     if (document.pointerLockElement === this.container) {
       movementX = event.movementX || 0
       movementY = event.movementY || 0
-    } else if (!('ontouchstart' in window)) {
-      // Desktop without pointer lock (Esc pressed): mouse look is off
+    } else if (!('ontouchstart' in window) && !this.mouseLookEnabled) {
+      // Desktop after Esc: mouse look is off until the next click
       return
     } else {
       if (this.lastMouseX === null || this.lastMouseY === null) {

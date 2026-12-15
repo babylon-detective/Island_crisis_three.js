@@ -56,7 +56,7 @@ Three rules apply to every menu:
 
    The `↩ Back` slots stay for touch.
 3. **Toggle to close.** A menu closes with the same control that opened it:
-   `J`/`X`/⚡ for the Quick Menu, and `I`/`Y`/≡ for the Deep Menu. Neither
+   `X` or `J` / gamepad `X` / ⚡ for the Quick Menu, and `Z` or `I` / gamepad `Y` / ≡ for the Deep Menu (keyboard `X` / `Z` sit next to WASD). Neither
    opens in battle — items and abilities come from the `ITM` / `ABL` icons, and
    in battle `J`/`X` opens the Auto menu (`AUT`: Replay · Auto-Act · Set-Actions
    · Macros), while `I`/`Y` do nothing.
@@ -179,7 +179,7 @@ The core rule is still:
 
 | Context | Keys |
 |---|---|
-| Navigation | `WASD` move (runs by default) · hold `Shift` walk · `K` talk / confirm · `L` fight · `J` Quick Menu · `I` Deep Menu · `O` / `U` next / previous leader · `Enter` pause · `Esc` release mouse look |
+| Navigation | `WASD` move (runs by default) · hold `Shift` walk · `K` / left click talk / confirm · `L` / right click fight · `X` or `J` Quick Menu · `Z` or `I` Deep Menu · `O` / `U` next / previous leader · `Enter` pause · `Esc` release mouse look |
 | Field target mode | `A/D` (or `W/S`) target · `K` select (casts at once when only one target is allowed) · `K` on CAST casts · `L` / `Esc` / `J` back |
 | Quick menu | `A/D` slot · `W/S` ring · `K` use · `J` close |
 | System Menu | `A/D` card · `W/S` row · `K` select · `I` close · `Q/E` turn the PARTY model |
@@ -200,11 +200,11 @@ Listener order:
 
 ### Mouse
 
-- **Move mouse:** camera look, only while the pointer is captured.
-  - `Esc` releases the pointer (browser default) and the camera stops following the mouse.
-  - A left click in the open field that has nothing to talk to or pick up captures the pointer again.
+- **Move mouse / trackpad:** camera look, on from the start (the pointer is captured when the browser allows it; uncaptured, the cursor's movement turns the camera).
+  - `Esc` releases the pointer and turns mouse look off.
+  - Any left click on the game turns it back on (and still does its `K` job).
 - **Left click = `K` everywhere:** talk, pick up, continue dialogue, battle confirm, ring use, menu select, target mode select or cast.
-- **Right click = `L` everywhere:** battle back, stop AUTO, leave target mode, and in the field, fight.
+- **Right click = `L` everywhere** (trackpad: two-finger click or Ctrl+click): battle back, stop AUTO, leave target mode, and in the field, fight.
 - **How it's wired:** `main.ts onCanvasMouseDown` presses a virtual `K` / `L` key, so mouse and keyboard reach the same consumers.
   - It only listens on the game canvas. Overlay buttons and chips keep their own click handlers.
   - Freeview (debug) keeps its click-to-pick tools.
@@ -299,9 +299,9 @@ Tune it live in the debug editor (F2): **Camera › 🎮 Gamepad look** has spee
 1. A left click while a modal is open (battle, dialogue, rings, menus, pickup,
    chooser, target mode) presses a virtual `K`.
 2. In the open field it tries talk (`DialogueManager.handleActionButton`), then
-   pick up. If neither applies, it captures the pointer for mouse look when that
-   is off, or presses `K` when it is on.
-3. A right click presses a virtual `L`. The context menu is suppressed.
+   pick up, otherwise presses `K`. Every left click also re-enables mouse look
+   (`CameraManager.requestMouseLook`) if Esc turned it off.
+3. A right click (or Ctrl+click) presses a virtual `L`. The context menu is suppressed.
 
 ---
 

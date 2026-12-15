@@ -2811,8 +2811,8 @@ export class BattleSystem {
     }
 
     // J / I (gamepad X / Y): Macro picker and Auto battle.
-    if (e.code === 'KeyJ' && !e.repeat) { e.preventDefault(); this.handleMacroInput('keyboard'); return }
-    if (e.code === 'KeyI' && !e.repeat) { e.preventDefault(); return } // AUTO lives in the J / AUT menu now
+    if ((e.code === 'KeyJ' || e.code === 'KeyX') && !e.repeat) { e.preventDefault(); this.handleMacroInput('keyboard'); return }
+    if ((e.code === 'KeyI' || e.code === 'KeyZ') && !e.repeat) { e.preventDefault(); return } // AUTO lives in the J / AUT menu now
 
     if (this.phase !== 'player-turn') return
 
