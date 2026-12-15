@@ -120,7 +120,7 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
     },
     {
       title: 'Battle',
-      note: 'Each party member picks a command (fastest first), then everything plays out by speed. The enemy side then answers.',
+      note: 'Each party member picks a command (fastest first), then everything plays out by speed. The enemy side then answers. A missed attack costs that side its next 2 actions this round.',
       rows: [
         { keys: ['A', '/', 'D'], action: 'Highlight an action (W / S also work)' },
         { keys: ['K', '/', 'Left click'], action: 'Choose it · ITM opens Items · ABL opens that member’s Abilities' },
@@ -227,7 +227,7 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
     },
     {
       title: 'Battle',
-      note: 'Each party member picks a command (fastest first), then everything plays out by speed. The enemy side then answers.',
+      note: 'Each party member picks a command (fastest first), then everything plays out by speed. The enemy side then answers. A missed attack costs that side its next 2 actions this round.',
       rows: [
         { keys: ['◀', '/', '▶'], action: 'Highlight an action (▲ ▼ also work)' },
         { keys: ['A'], action: 'Choose it · ITM opens Items · ABL opens that member’s Abilities' },

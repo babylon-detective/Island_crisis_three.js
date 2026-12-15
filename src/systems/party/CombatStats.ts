@@ -43,6 +43,8 @@ export const TURN_TUNING = {
   /** Escape chance = 50 % + 5 % per point of (party avg SPD − enemy avg SPD), 50–100 %. */
   escapeBase: 0.5,
   escapePerSpd: 0.05,
+  /** A missed basic attack skips that side's next N actions this round. */
+  missTurnPenalty: 2,
 }
 
 export function rollBasicDamage(atk: number, def: number, bonus = 0): number {

@@ -113,17 +113,25 @@ round:  [party side, enemy side]   (enemy side first after an ambush)
     command phase  – each living member, fastest first:
                      action ─► (ring) ─► target
                      L / B = back one layer … back to the previous member
-                     J / X / MCR = run a macro for everyone left
+                     X / J / AUT = Auto menu (Replay · Auto-Act · Set-Actions · Macros)
     execute        – all queued commands, fastest first, each fully animated
-                     (misses swing and the target sidesteps; dead targets are retargeted)
+                     (a miss swings, the target sidesteps, and the side's next
+                     2 actions this round are lost; dead targets are retargeted)
 
   enemy side       – every living enemy, fastest first, attacks a party member
-                     (wounded members are picked more often)
+                     (wounded members are picked more often; enemy misses cost
+                     the enemy side 2 actions the same way)
 
   end of round     – poison ticks and status durations
 ```
 
 - **Hit chance:** 90 % plus 2 % for each point of SPD the attacker has over the defender, clamped to 60–98 %.
+- **A miss costs turns:** when a basic attack misses, that side's next `TURN_TUNING.missTurnPenalty` (2) actions this round are skipped. A banner shows `MISS — −2 TURNS` and each skipped actor shows `⏭ TURN LOST`. With 4 members, a miss by the fastest skips the 2nd and 3rd; the 4th still acts. It never carries into the next round or the other side. Abilities don't trigger it.
+- **Hit feedback:**
+  - Strikes apply when the swing connects: about 45 % into the attack clip (0.18–0.45 s, `impactDelay`). The number, the hit reaction and the rumble all land then.
+  - Numbers are red `-N` for HP lost and green `+N` for HP gained, with a quick pop.
+  - A miss shows MISS while the target sidesteps (a 0.5 s slide to the side with a lean and a little hop, then back).
+  - A connected gamepad rumbles whenever a party member loses HP (`src/systems/Haptics.ts`), stronger for the Player and longest on a KO.
 - **Basic damage:** `max(1, ATK + d5 − ⌊DEF/2⌋)`. The Player's weapon adds to ATK, and attack/defence stages scale it.
 - **Abilities** always hit. They use the existing ability formulas and are paid from the caster's own EP; the Player uses the shared pool.
 - **Guard** halves the damage that member takes until their next action.

@@ -44,7 +44,7 @@ Legacy aliases remain supported: `establishing`, `playerCloseUp`, `enemyCloseUp`
 
 - Player attack flow:
   1. `attackerFocus` — wind-up and player attack anim.
-  2. `strikeImpact` — player teleports to strike range; impact happens and damage is applied.
+  2. `strikeImpact` — player teleports to strike range; damage is applied when the swing connects (`impactDelay`, ~45 % into the attack clip), not at the end of the shot.
   3. `targetReaction` (or `deathHold`) — enemy shows damage/death.
   4. return to `menuIdle` (or remain on `deathHold` for defeated targets).
 

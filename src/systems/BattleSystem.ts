@@ -25,6 +25,7 @@ import { CombatantStatus, elementForId } from './abilities/StatusEffects'
 import type { AbilityCastPresenter } from './vfx/AbilityCastPresenter'
 import type { VFXSystem, VFXHandle } from './vfx/VFXSystem'
 import { isPhysicalAbility } from './vfx/AbilityVFXTable'
+import { rumble } from './Haptics'
 
 type ActiveInputMode = 'touch' | 'gamepad' | 'keyboard' | 'mouse'
 
@@ -132,6 +133,10 @@ export class BattleSystem {
   private battleToken = 0
   private actingId: string | null = null
   private actingTargetId: string | null = null
+  /** Set by a basic attack that missed; runQueue turns it into lost turns. */
+  private lastActionMissed = false
+  /** Running dodge tweens, cancelled by a newer dodge or leaving battle. */
+  private dodgeTokens = new Map<string, number>()
   /** Rapid-tap skip: fast-forward the rest of the side's actions. */
   private fastForward = false
   private defeatedThisBattle = 0
@@ -1149,18 +1154,40 @@ export class BattleSystem {
     const order = cmds.map((c, i) => ({ c, i, spd: this.statsOf(c.actorId).spd }))
       .sort((a, b) => b.spd - a.spd || a.i - b.i)
       .map(e => e.c)
+    // A missed basic attack costs this side its next actions this round
+    let skipLeft = 0
     for (const cmd of order) {
       if (!this.alive(token)) return
       const party = this.isPartyId(cmd.actorId)
       if (party ? this.isDownId(cmd.actorId) : !this.clusterNpcIds.includes(cmd.actorId)) continue
+      if (skipLeft > 0) {
+        skipLeft--
+        if (party) this.guarding.delete(cmd.actorId)
+        this.popup(cmd.actorId, '⏭ TURN LOST', '#bbbbbb')
+        this.statusText = `${this.nameOf(cmd.actorId)} loses the turn (miss).`
+        this.renderBattleOverlay()
+        await this.wait(450)
+        continue
+      }
       if (party) this.guarding.delete(cmd.actorId)
       this.actingId = cmd.actorId
       this.actingTargetId = null
       this.renderBattleOverlay()
+      this.lastActionMissed = false
       try {
         await this.performCommand(cmd)
       } catch (err) {
         console.error('⚔️ Battle action failed', cmd, err)
+      }
+      if (this.lastActionMissed) {
+        this.lastActionMissed = false
+        const left = order.slice(order.indexOf(cmd) + 1).filter(c =>
+          this.isPartyId(c.actorId) ? !this.isDownId(c.actorId) : this.clusterNpcIds.includes(c.actorId)).length
+        const penalty = Math.min(TURN_TUNING.missTurnPenalty, left)
+        if (penalty > 0) {
+          skipLeft += penalty
+          this.flashBanner(`MISS — −${penalty} TURN${penalty > 1 ? 'S' : ''}`)
+        }
       }
       this.actingId = null
       this.actingTargetId = null
@@ -1313,7 +1340,14 @@ export class BattleSystem {
 
   private setPartyHP(id: string, hp: number): void {
     const wasDown = this.isDownId(id)
+    const before = this.hpOf(id)
     const clamped = Math.max(0, Math.min(this.maxHpOf(id), Math.round(hp)))
+    // Controller rumble when the party is hurt in battle (stronger for the Player)
+    if (this.isActive && clamped < before) {
+      const share = Math.min(1, ((before - clamped) / Math.max(1, this.maxHpOf(id))) * 3)
+      const strength = (0.35 + 0.65 * share) * (id === 'player' ? 1 : 0.6)
+      rumble(strength, clamped <= 0 ? 400 : 140 + 120 * share)
+    }
     if (id === 'player') this.playerHP = clamped
     else this.partyRoster?.setHP(id as AllyId, clamped)
     const down = clamped <= 0
@@ -1398,13 +1432,14 @@ export class BattleSystem {
     const outcome = this.rollPartyAttack(actorId, targetId)
     const apply = (): boolean => {
       if (!outcome.hit) {
-        this.popup(targetId, 'MISS', '#dddddd')
-        this.dodge(targetId)
+        this.lastActionMissed = true
+        this.popup(targetId, 'MISS', '#e6e6e6')
+        this.dodge(targetId, actorId)
         this.statusText = `${this.nameOf(actorId)} ${actorId === 'player' ? 'miss' : 'misses'} ${targetId}!`
         this.renderBattleOverlay()
         return false
       }
-      this.popup(targetId, String(outcome.damage), '#ffd866')
+      this.popupDamage(targetId, outcome.damage)
       const defeated = this.applyEnemyDamage(targetId, outcome.damage)
       if (!defeated) this.anim(targetId, 'hit', 0.08)
       this.statusText = `${this.nameOf(actorId)} ${actorId === 'player' ? 'hit' : 'hits'} ${targetId} for ${outcome.damage}.${defeated ? ` ${targetId} is defeated.` : ''}`
@@ -1419,6 +1454,16 @@ export class BattleSystem {
       ? (this.itemSystem?.getEquipped('Weapon') ? 'sword_attack' : 'attack')
       : actorId === 'ember' ? 'attack_cross' : 'attack'
     await this.actMeleeStrike(actorId, targetId, clip, apply)
+  }
+
+  /**
+   * When a strike connects: a share of the attack clip's length (the swing
+   * reaches the target about halfway through), 0 when fast-forwarding.
+   */
+  private impactDelay(actorId: string, clip: string): number {
+    if (this.fastForward) return 0
+    const dur = this.charAnimSystem.getAction(this.animIdOf(actorId), clip)?.getClip().duration ?? 0.8
+    return Math.max(0.18, Math.min(0.45, dur * 0.45))
   }
 
   private rollPartyAttack(actorId: string, targetId: string): { hit: boolean; damage: number } {
@@ -1448,15 +1493,20 @@ export class BattleSystem {
     const strikePos = enemyPos.clone().addScaledVector(fwd, -this.strikeRange)
     strikePos.y = home.y
     let defeated = false
+    let applied = false
+    const applyOnce = (): void => { if (applied) return; applied = true; defeated = apply() }
+    const impact = this.impactDelay(actorId, clip)
     await this.playShots([{
       type: 'strikeImpact',
-      duration: 0.55,
+      duration: Math.max(0.55, impact + 0.3),
       onStart: () => {
         this.setActorPos(actorId, strikePos)
         this.frame(actorId, targetId, strikePos)
         this.anim(actorId, clip, 0.08)
+        // Numbers, hit reaction and rumble land exactly when the swing connects
+        window.setTimeout(() => { if (this.isActive) applyOnce() }, impact * 1000)
       },
-      onComplete: () => { defeated = apply() },
+      onComplete: applyOnce,
     }])
     if (defeated) await this.playShots([{ type: 'deathHold', duration: this.deathHoldSeconds }])
     await this.playShots([{
@@ -1529,11 +1579,12 @@ export class BattleSystem {
       const result = a.castInBattle(abilityId, this.buildAbilityContext(enemyTarget ?? undefined, allyTarget), actorId)
       for (const [id, hp] of before) {
         const after = this.clusterHPs.get(id) ?? 0
-        if (after < hp) this.popup(id, String(hp - after), '#ffd866')
+        if (after < hp) this.popupDamage(id, hp - after)
       }
       for (const [id, hp] of partyBefore) {
         const after = this.hpOf(id)
-        if (after > hp && hp > 0) this.popup(id, `+${after - hp}`, '#7dffb0')
+        if (after > hp && hp > 0) this.popupHeal(id, after - hp)
+        else if (after < hp) this.popupDamage(id, hp - after)
       }
       this.statusText = result.messages.join(' ')
       this.renderBattleOverlay()
@@ -1641,7 +1692,7 @@ export class BattleSystem {
       }
     }
     const gained = this.hpOf(targetId) - before
-    if (gained > 0 && !down) this.popup(targetId, `+${gained}`, '#7dffb0')
+    if (gained > 0 && !down) this.popupHeal(targetId, gained)
     this.renderPartyPanel()
     return `${def.icon} ${def.name} on ${targetId === 'player' ? 'yourself' : this.nameOf(targetId)}${gained > 0 ? ` (+${gained} HP)` : ''}.`
   }
@@ -1729,7 +1780,7 @@ export class BattleSystem {
     if (intent.intent === 'skip') return { acts: false, hit: false, damage: 0, notes }
     if (intent.intent === 'self-hit') {
       const self = Math.max(1, Math.round(base * 0.6))
-      this.popup(npcId, String(self), '#ffd866')
+      this.popupDamage(npcId, self)
       this.applyEnemyDamage(npcId, self)
       notes.push(`(${self} damage)`)
       return { acts: false, hit: false, damage: 0, notes }
@@ -1757,15 +1808,19 @@ export class BattleSystem {
       return
     }
 
+    let applied = false
     const apply = () => {
+      if (applied) return
+      applied = true
       if (plan.hit) {
-        this.popup(targetId, String(plan.damage), '#ff6b6b')
+        this.popupDamage(targetId, plan.damage)
         this.setPartyHP(targetId, this.hpOf(targetId) - plan.damage)
         if (!this.isDownId(targetId)) this.anim(targetId, 'hit', 0.08)
         this.statusText = `${npcId} hits ${targetId === 'player' ? 'you' : this.nameOf(targetId)} for ${plan.damage}. ${notes}`.trim()
       } else {
-        this.popup(targetId, 'MISS', '#dddddd')
-        this.dodge(targetId)
+        this.lastActionMissed = true
+        this.popup(targetId, 'MISS', '#e6e6e6')
+        this.dodge(targetId, npcId)
         this.statusText = `${npcId} attacks ${targetId === 'player' ? 'you' : this.nameOf(targetId)} — and misses! ${notes}`.trim()
       }
       this.renderBattleOverlay()
@@ -1794,10 +1849,13 @@ export class BattleSystem {
       },
       {
         type: 'playerReaction',
-        duration: 0.6,
+        duration: Math.max(0.6, this.impactDelay(npcId, 'attack') + 0.3),
         onStart: () => {
           this.setActorPos(npcId, strikePos)
           this.anim(npcId, 'attack', 0.1)
+          // The hit (number, reaction, rumble) lands when the swing connects
+          const impact = this.impactDelay(npcId, 'attack')
+          window.setTimeout(() => { if (this.isActive) apply() }, impact * 1000)
         },
         onComplete: () => {
           apply()
@@ -1809,18 +1867,50 @@ export class BattleSystem {
     ])
   }
 
-  /** A quick sidestep for a dodged attack. */
-  private dodge(id: string): void {
-    const home = this.homeOf(id)
-    const other = this.isPartyId(id) ? this.battleEnemyPos : this.battlePlayerPos
-    if (!home || !other) return
-    const f = other.clone().sub(home)
+  /**
+   * A dodged attack: a quick sidestep away from the attacker's line with a
+   * lean and a little hop (0.12 s out, 0.15 s hold, 0.22 s back), while MISS shows.
+   */
+  private dodge(id: string, attackerId?: string): void {
+    const home = this.homeOf(id)?.clone()
+    const from = (attackerId ? this.homeOf(attackerId) : null) ?? (this.isPartyId(id) ? this.battleEnemyPos : this.battlePlayerPos)
+    if (!home || !from) return
+    const f = from.clone().sub(home)
     f.y = 0
     if (f.lengthSq() < 1e-6) return
     f.normalize()
-    const side = new THREE.Vector3(-f.z, 0, f.x).multiplyScalar(0.55)
-    this.setActorPos(id, home.clone().add(side))
-    window.setTimeout(() => { if (this.isActive) this.setActorPos(id, home) }, 380)
+    const sign = Math.random() < 0.5 ? -1 : 1
+    const side = new THREE.Vector3(-f.z, 0, f.x).multiplyScalar(0.9 * sign)
+    const model = id === 'player' ? this.playerController?.getMesh() ?? null : this.npcSystem.getNPC(this.animIdOf(id))?.model ?? null
+    const baseRollZ = model?.rotation.z ?? 0
+    const token = (this.dodgeTokens.get(id) ?? 0) + 1
+    this.dodgeTokens.set(id, token)
+    const OUT = 0.12, HOLD = 0.15, BACK = 0.22
+    const start = performance.now()
+    const pos = new THREE.Vector3()
+    const step = (): void => {
+      if (!this.isActive || this.dodgeTokens.get(id) !== token) {
+        if (model) model.rotation.z = baseRollZ
+        return
+      }
+      const t = (performance.now() - start) / 1000
+      let k: number
+      if (t < OUT) { const u = t / OUT; k = 1 - (1 - u) * (1 - u) }                 // ease-out
+      else if (t < OUT + HOLD) k = 1
+      else if (t < OUT + HOLD + BACK) { const u = (t - OUT - HOLD) / BACK; k = 1 - u * u * (3 - 2 * u) } // smooth back
+      else k = 0
+      const hop = t < OUT + HOLD ? Math.sin(Math.min(1, t / (OUT + HOLD)) * Math.PI) * 0.12 : 0
+      pos.copy(home).addScaledVector(side, k)
+      pos.y += hop
+      this.setActorPos(id, pos)
+      if (model) model.rotation.z = baseRollZ - 0.25 * sign * k
+      if (t < OUT + HOLD + BACK) requestAnimationFrame(step)
+      else {
+        this.setActorPos(id, home)
+        if (model) model.rotation.z = baseRollZ
+      }
+    }
+    requestAnimationFrame(step)
   }
 
   // ── Auto menu: Replay · Auto-Act · Set-Actions · Macros ─────────────────
@@ -2313,6 +2403,7 @@ export class BattleSystem {
 
   private leaveBattle(applyCooldown: boolean): void {
     if (!this.isActive) return
+    this.dodgeTokens.clear()
 
     const resolvedNpcId = this.activeNpcId
     if (applyCooldown && resolvedNpcId) {
@@ -2883,17 +2974,28 @@ export class BattleSystem {
     const cam = this.cameraManager?.getCamera()
     const feet = this.feetOf(id)
     if (!cam || !feet || !this.popupLayer) return
-    const p = feet.add(new THREE.Vector3(0, 2.15, 0)).project(cam)
+    const p = feet.add(new THREE.Vector3(0, 1.9, 0)).project(cam)
     if (p.z > 1) return
     const el = document.createElement('div')
     el.textContent = text
     el.style.cssText =
       `position:absolute;left:${(p.x * 0.5 + 0.5) * 100}%;top:${(-p.y * 0.5 + 0.5) * 100}%;transform:translate(-50%,-50%);` +
-      `color:${color};font-size:clamp(16px,3.4vw,24px);font-weight:bold;letter-spacing:1px;white-space:nowrap;` +
-      'text-shadow:0 2px 6px rgba(10,8,6,0.95),0 0 2px rgba(10,8,6,0.95);pointer-events:none;' +
-      'animation:battle-popup 1s ease-out forwards;'
+      `color:${color};font-size:clamp(20px,4.2vw,32px);font-weight:900;letter-spacing:1px;white-space:nowrap;` +
+      '-webkit-text-stroke:1.5px rgba(12,6,4,0.95);paint-order:stroke fill;' +
+      'text-shadow:0 3px 8px rgba(10,8,6,0.95),0 0 3px rgba(10,8,6,0.95);pointer-events:none;' +
+      'animation:battle-popup 0.75s cubic-bezier(0.2,0.8,0.3,1) forwards;'
     this.popupLayer.appendChild(el)
-    window.setTimeout(() => el.remove(), 1050)
+    window.setTimeout(() => el.remove(), 800)
+  }
+
+  /** HP lost: red number. */
+  private popupDamage(id: string, amount: number): void {
+    this.popup(id, `-${amount}`, '#ff3b3b')
+  }
+
+  /** HP gained: green number. */
+  private popupHeal(id: string, amount: number): void {
+    this.popup(id, `+${amount}`, '#3dff6e')
   }
 
   /** Short centred banner (initiative, macro name). */
@@ -3191,7 +3293,7 @@ export class BattleSystem {
 
     const style = document.createElement('style')
     style.textContent =
-      '@keyframes battle-popup{0%{opacity:0;transform:translate(-50%,-20%) scale(0.8)}15%{opacity:1;transform:translate(-50%,-50%) scale(1.15)}100%{opacity:0;transform:translate(-50%,-170%) scale(1)}}' +
+      '@keyframes battle-popup{0%{opacity:0;transform:translate(-50%,-30%) scale(0.6)}8%{opacity:1;transform:translate(-50%,-50%) scale(1.35)}20%{transform:translate(-50%,-55%) scale(1)}70%{opacity:1;transform:translate(-50%,-90%) scale(1)}100%{opacity:0;transform:translate(-50%,-150%) scale(0.95)}}' +
       '@keyframes battle-banner{0%{opacity:0;transform:translate(-50%,-50%) scale(0.85)}15%{opacity:1;transform:translate(-50%,-50%) scale(1)}75%{opacity:1}100%{opacity:0;transform:translate(-50%,-60%) scale(1)}}' +
       '@keyframes battle-auto-pulse{0%,100%{text-shadow:0 0 0 rgba(255,216,102,0)}50%{text-shadow:0 0 12px rgba(255,216,102,0.95)}}'
     document.head.appendChild(style)
