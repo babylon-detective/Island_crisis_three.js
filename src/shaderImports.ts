@@ -30,6 +30,8 @@ import woodVertexShaderRaw from './shaders/wood-vertex.glsl'
 import woodFragmentShaderRaw from './shaders/wood-fragment.glsl'
 import silhouetteVertexShader from './shaders/silhouette-vertex.glsl'
 import silhouetteFragmentShader from './shaders/silhouette-fragment.glsl'
+import highlightVertexShader from './shaders/highlight-vertex.glsl'
+import highlightFragmentShader from './shaders/highlight-fragment.glsl'
 
 // Concatenate common lighting code with shaders that use it
 // Ocean: shadow receiving only (it has its own lighting model)
@@ -102,6 +104,8 @@ export const SHADERS = {
   'src/shaders/wood-fragment.glsl': woodFragmentShader,
   'src/shaders/silhouette-vertex.glsl': silhouetteVertexShader,
   'src/shaders/silhouette-fragment.glsl': silhouetteFragmentShader,
+  'src/shaders/highlight-vertex.glsl': highlightVertexShader,
+  'src/shaders/highlight-fragment.glsl': highlightFragmentShader,
 } as const
 
 export type ShaderPath = keyof typeof SHADERS

@@ -75,7 +75,7 @@ import { GodRaySystem } from './systems/GodRaySystem'
 import { LocalLightSystem } from './systems/LocalLightSystem'
 import { EnvironmentActables } from './systems/abilities/EnvironmentActables'
 import { FieldTargetMode } from './systems/abilities/FieldTargetMode'
-import { sceneLightUniforms, SCENE_LIGHT_UNIFORMS, CHAR_SUN_UNIFORMS } from './systems/SceneLighting'
+import { sceneLightUniforms, SCENE_LIGHT_UNIFORMS, CHAR_SUN_UNIFORMS, installAerialFogChunk } from './systems/SceneLighting'
 import { SHADERS, ShaderPath, LIGHTING_VERTEX_CHUNK, LIGHTING_FRAGMENT_CHUNK } from './shaderImports'
 
 // TSL (Three Shader Language) - works with both WebGL and WebGPU!
@@ -1137,6 +1137,8 @@ class IntegratedThreeJSApp {
     private rendererConfig: RendererConfig,
     private sceneConfig: SceneConfig
   ) {
+    // Distance → neutral grey for built-in materials (before any shader compiles)
+    installAerialFogChunk()
     this.deviceType = this.detectDeviceType()
     this.inputMethods = this.detectInputMethods()
     this.activeInputMode = this.inputMethods.includes('touch') ? 'touch' : 'keyboard'
@@ -1273,7 +1275,10 @@ class IntegratedThreeJSApp {
         // A / B still held when the modal closes must not confirm/fight/jump in the world.
         this.gamepadHoldLatch.confirm = input.jump
         this.gamepadHoldLatch.fight = input.action
-        this.playerController.handleGamepadInput(this.getNeutralGamepadInput())
+        const neutral = this.getNeutralGamepadInput()
+        // Aiming a field ability: the right stick still orbits the camera (snap-lock)
+        if (this.fieldTargetMode?.isActive()) neutral.camera.copy(input.camera)
+        this.playerController.handleGamepadInput(neutral)
       } else {
         this.gamepadHoldLatch.confirm = this.gamepadHoldLatch.confirm && input.jump
         this.gamepadHoldLatch.fight = this.gamepadHoldLatch.fight && input.action
@@ -1631,6 +1636,11 @@ class IntegratedThreeJSApp {
         canvas: this.renderer.domElement,
         playSfx: id => this.soundSystem?.playUISfx(id),
         onBack: () => this.inventoryDisplay?.open('navigation', undefined, { startTier: 'abilities' }),
+        aim: {
+          getYaw: () => this.cameraManager.getThirdPersonYaw(),
+          aimAt: p => this.cameraManager.aimAt(p),
+          isSweeping: () => this.cameraManager.isAimSweeping(),
+        },
       })
       this.inventoryDisplay.setFieldTargeter(id => this.fieldTargetMode?.begin(id) ?? false)
       this.menuSystem.addCard(createAbilitiesMenuCard(this.abilityRuntime.abilities), 2)
@@ -3550,6 +3560,9 @@ class IntegratedThreeJSApp {
     kl.target.updateMatrixWorld()
     // Nothing to shadow at night: skip the shadow pass (no recompile, unlike castShadow)
     kl.shadow.autoUpdate = this.sunShaderIntensity > 0.001
+    // Fade sun shadows out as the sun sets; once the map is frozen they must not
+    // be sampled (the night spotlight would otherwise reveal stale day shadows)
+    SCENE_LIGHT_UNIFORMS.uSunShadowOff.value = 1 - THREE.MathUtils.clamp(this.sunShaderIntensity / 0.15, 0, 1)
   }
 
   private createSkySystem(): void {
@@ -3641,6 +3654,7 @@ class IntegratedThreeJSApp {
   }
 
   private readonly _ambSky = new THREE.Color()
+  private readonly _aerialDay = new THREE.Color()
   private readonly _ambGround = new THREE.Color()
 
   /**
@@ -3653,9 +3667,9 @@ class IntegratedThreeJSApp {
     const day = THREE.MathUtils.smoothstep(sunElevation, -6, 20)
     const dusk = 1 - Math.abs(THREE.MathUtils.clamp(sunElevation / 12, -1, 1)) // 1 at the horizon
     const k = this.lightingConfig.ambientStrength
-    const sky = this._ambSky.setRGB(0.05, 0.07, 0.14).lerp(new THREE.Color(0.36, 0.42, 0.50), day)
+    const sky = this._ambSky.setRGB(0.05, 0.07, 0.14).lerp(new THREE.Color(0.26, 0.30, 0.36), day)
     sky.lerp(sunColor, 0.25 * dusk * day).multiplyScalar(k)
-    const ground = this._ambGround.setRGB(0.02, 0.02, 0.035).lerp(new THREE.Color(0.20, 0.17, 0.13), day).multiplyScalar(k)
+    const ground = this._ambGround.setRGB(0.02, 0.02, 0.035).lerp(new THREE.Color(0.15, 0.13, 0.10), day).multiplyScalar(k)
     SCENE_LIGHT_UNIFORMS.uSkyAmbient.value.copy(sky)
     SCENE_LIGHT_UNIFORMS.uGroundAmbient.value.copy(ground)
     if (this.hemiLight) {
@@ -3663,8 +3677,15 @@ class IntegratedThreeJSApp {
       this.hemiLight.groundColor.copy(ground)
       this.hemiLight.intensity = this.lightingConfig.standardLightScale
     }
+    // Aerial perspective: distance flattens toward a NEUTRAL grey (dark at night),
+    // never toward white / sky blue. Shared by custom shaders (uAerialColor) and
+    // built-in materials (scene.fog + installAerialFogChunk).
+    const aerial = SCENE_LIGHT_UNIFORMS.uAerialColor.value
+    aerial.setRGB(0.03, 0.035, 0.05).lerp(this._aerialDay.setRGB(0.32, 0.33, 0.35), day)
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.color.setRGB(0.04, 0.05, 0.09).lerp(new THREE.Color(0.55, 0.63, 0.72), day)
+      this.scene.fog.color.copy(aerial)
+      this.scene.fog.near = SCENE_LIGHT_UNIFORMS.uAerialParams.value.x
+      this.scene.fog.far = SCENE_LIGHT_UNIFORMS.uAerialParams.value.y
     }
   }
 
@@ -4056,8 +4077,10 @@ void main() {
     }
 
     // Fog distance
+    // Aerial-perspective distance follows the quality tier (custom + built-in shaders)
+    SCENE_LIGHT_UNIFORMS.uAerialParams.value.y = Math.max(settings.fogFar, SCENE_LIGHT_UNIFORMS.uAerialParams.value.x + 10)
     if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.far = settings.fogFar
+      this.scene.fog.far = SCENE_LIGHT_UNIFORMS.uAerialParams.value.y
     }
 
     // Shadow casting on environment meshes
@@ -4639,6 +4662,7 @@ void main() {
         || this.dialogueManager?.isDialogueActive() || this.pauseManager.getPaused())) {
         this.fieldTargetMode.end(false)
       }
+      this.fieldTargetMode?.update(deltaTime)
 
       // Sun shadow frustum follows the player; lanterns follow the nearest anchors
       this.updateShadowFollow()
@@ -4829,12 +4853,14 @@ void main() {
       return true
     }
 
-    // Field target mode: ◀▶ (or ▲▼) choose, A select / cast, B or X back.
+    // Field target mode: ◀▶ (or ▲▼) choose, A select / cast, B or X back,
+    // LB / RB snap the lock to the previous / next target (right stick orbits).
     if (this.fieldTargetMode?.isActive()) {
       const dir = input.navigateX || -input.navigateY
       if (dir) this.fieldTargetMode.navigate(dir > 0 ? 1 : -1)
       if (input.confirmPressed) this.fieldTargetMode.confirm()
       else if (input.fightPressed || input.quickMenuPressed) this.fieldTargetMode.back()
+      else if (input.leaderNextPressed || input.leaderPrevPressed) this.fieldTargetMode.cycleLock(input.leaderNextPressed ? 1 : -1)
       return true
     }
 

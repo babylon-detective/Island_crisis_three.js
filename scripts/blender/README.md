@@ -13,6 +13,7 @@ scripts/blender/
     rerig_to_ual_skeleton.py     # category-wide: any character .blend
     rename_rigify_to_ual.py
   animations/
+  items/build_items.py           # category-wide: every public/models/items/*.glb
 ```
 
 - `<category>/<stem>/*.py` targets `public/models/<category>/<stem>.blend`.
@@ -121,6 +122,20 @@ not exported.
 3. Adjust proxies by hand where the auto-fit is off.
 4. `export_level.py`, then save the .blend.
 5. Check in game: `npm run dev`, open `#debug`, Collision → *Show Wireframes*.
+
+## Items (`items/`)
+
+`items/build_items.py` generates every item GLB in `public/models/items/` from code
+(bmesh, helpers in `lib/ic_items/`). It is category-wide, builds in a temporary
+collection and removes it after export, so the open file is unchanged.
+
+```bash
+python3 scripts/blender/run.py scripts/blender/items/build_items.py
+python3 scripts/blender/run.py scripts/blender/items/build_items.py --arg only=iron_sword,ether
+```
+
+Material names must exist in `public/models/materials/materials.json` (the runtime
+re-applies those colours). No textures or vertex colours: lighting is dynamic.
 
 The character rig scripts can also be pasted into Blender's Scripting workspace.
 Set `UAL_GLB_PATH` first.

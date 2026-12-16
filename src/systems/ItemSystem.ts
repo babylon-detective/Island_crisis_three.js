@@ -46,8 +46,10 @@ export interface ItemBase {
   category: ItemCategory
   description: string
   icon: string          // emoji or short token for the HUD
-  shape: ItemShape      // 3-D primitive used in InventoryDisplay / world pickups
+  shape: ItemShape      // 3-D primitive: fallback while / if the model can't load
   color: number         // hex colour for the primitive mesh
+  /** GLB under public/models/items/ (see ItemModels.ts). Omit to use the primitive. */
+  model?: string
   stackable: boolean
   maxStack: number      // ignored when stackable === false
   rarity: ItemRarity
@@ -144,6 +146,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'potion', name: 'Potion', category: 'consumable',
       description: 'Restores a portion of HP.', icon: '🧪',
       shape: 'cylinder', color: 0x44bb66, stackable: true, maxStack: 99,
+      model: '/models/items/potion.glb',
       rarity: 'common', sellValue: 10,
     },
     consumable: { effectType: 'HealHP', effects: [{ stat: 'hpPercent', value: 25 }], target: 'Self', consumeOnUse: true, usableIn: 'any' },
@@ -153,6 +156,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'potion_hp', name: 'HP Potion', category: 'consumable',
       description: 'A stronger brew that restores a large portion of HP.', icon: '🧪',
       shape: 'cylinder', color: 0x2ecc71, stackable: true, maxStack: 99,
+      model: '/models/items/potion_hp.glb',
       rarity: 'common', sellValue: 25,
     },
     consumable: { effectType: 'HealHP', effects: [{ stat: 'hpPercent', value: 40 }], target: 'Self', consumeOnUse: true, usableIn: 'any' },
@@ -162,6 +166,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'ether', name: 'Ether', category: 'consumable',
       description: 'Restores a small amount of MP.', icon: '💧',
       shape: 'sphere', color: 0x4488dd, stackable: true, maxStack: 99,
+      model: '/models/items/ether.glb',
       rarity: 'common', sellValue: 15,
     },
     consumable: { effectType: 'HealMP', effects: [{ stat: 'mp', value: 15 }], target: 'Self', consumeOnUse: true, usableIn: 'any' },
@@ -171,6 +176,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'antidote', name: 'Antidote', category: 'consumable',
       description: 'Cures poison.', icon: '💊',
       shape: 'dodecahedron', color: 0xaa44cc, stackable: true, maxStack: 99,
+      model: '/models/items/antidote.glb',
       rarity: 'common', sellValue: 12,
     },
     consumable: { effectType: 'CureStatus', effects: [{ stat: 'cure:poison', value: 1 }], target: 'Self', consumeOnUse: true, usableIn: 'any' },
@@ -180,6 +186,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'phoenix_down', name: 'Phoenix Down', category: 'consumable',
       description: 'Fully restores HP. Rare and precious.', icon: '🪶',
       shape: 'octahedron', color: 0xffcc33, stackable: true, maxStack: 9,
+      model: '/models/items/phoenix_down.glb',
       rarity: 'epic', sellValue: 250,
     },
     consumable: { effectType: 'HealHP', effects: [{ stat: 'hpPercent', value: 100 }], target: 'Self', consumeOnUse: true, usableIn: 'any' },
@@ -189,6 +196,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'iron_sword', name: 'Iron Sword', category: 'equipment',
       description: 'A sturdy iron blade.', icon: '⚔️',
       shape: 'cone', color: 0xaaaacc, stackable: false, maxStack: 1,
+      model: '/models/items/iron_sword.glb',
       rarity: 'uncommon', sellValue: 80,
     },
     equipment: { slot: 'Weapon', statMods: { attack: 5 }, range: 'melee' },
@@ -198,6 +206,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'slingshot', name: 'Slingshot', category: 'equipment',
       description: 'Fires pebbles from a distance.', icon: '🏹',
       shape: 'tetrahedron', color: 0xc9a46b, stackable: false, maxStack: 1,
+      model: '/models/items/slingshot.glb',
       rarity: 'common', sellValue: 40,
     },
     equipment: { slot: 'Weapon', statMods: { attack: 3 }, range: 'ranged' },
@@ -207,6 +216,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'old_key', name: 'Old Key', category: 'key',
       description: 'Opens a forgotten door.', icon: '🗝️',
       shape: 'torus', color: 0xddaa33, stackable: false, maxStack: 1,
+      model: '/models/items/old_key.glb',
       rarity: 'rare', sellValue: 0,
     },
     keyItem: { questId: 'old_key_door', isDiscardable: false },
@@ -216,6 +226,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'wood_plank', name: 'Wood Plank', category: 'material',
       description: 'Sturdy timber used for crafting.', icon: '🪵',
       shape: 'cube', color: 0x8b5a2b, stackable: true, maxStack: 99,
+      model: '/models/items/wood_plank.glb',
       rarity: 'common', sellValue: 3,
     },
     material: { usedInRecipes: ['iron_sword_upgrade'] },
@@ -225,6 +236,7 @@ const DEFAULT_ITEM_CATALOGUE: ItemRegistration[] = [
       id: 'gold_coin', name: 'Gold Coin', category: 'currency',
       description: 'Standard currency.', icon: '🪙',
       shape: 'cylinder', color: 0xffd700, stackable: true, maxStack: 999999,
+      model: '/models/items/gold_coin.glb',
       rarity: 'common', sellValue: 1,
     },
     currency: { exchangeRate: 1 },

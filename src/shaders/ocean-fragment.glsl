@@ -149,8 +149,9 @@ void main() {
     // Distance-based fog/haze - changes with day/night
     float distance = length(vWorldPosition - cameraPosition);
     float fog = 1.0 - exp(-distance * 0.001);
-    vec3 dayFogColor = vec3(0.45, 0.58, 0.72);
-    vec3 nightFogColor = vec3(0.1, 0.15, 0.3);
+    // Neutral greys, matching the aerial-perspective haze (SCENE_LIGHT_UNIFORMS.uAerialColor)
+    vec3 dayFogColor = vec3(0.32, 0.33, 0.35);
+    vec3 nightFogColor = vec3(0.03, 0.035, 0.05);
     vec3 fogColor = mix(nightFogColor, dayFogColor, sunVisibility);
     finalColor = mix(finalColor, fogColor, fog * 0.18);
     

@@ -1,0 +1,43 @@
+{
+  "_doc": "Shared material registry. Keys are Blender material names (case-insensitive). shader: land | sand | concrete | wood -> procedural GLSL in src/shaders; standard -> keep the GLB's MeshStandardMaterial with the limits below. Optional color/emissive (hex) override the GLB value. textures (albedo/emissive masks only, never baked light) live in materials/textures/. See docs/LIGHTING.md and .claude/agents/asset-pipeline.md.",
+  "defaults": {
+    "shader": "standard",
+    "maxMetalness": 0.35,
+    "minRoughness": 0.45
+  },
+  "materials": {
+    "land":     { "shader": "land" },
+    "sand":     { "shader": "sand" },
+    "concrete": { "shader": "concrete" },
+    "wood":     { "shader": "wood" },
+
+    "stone":          { "shader": "standard" },
+    "stone_dark":     { "shader": "standard" },
+    "rock":           { "shader": "standard" },
+    "tile_teal":      { "shader": "standard" },
+    "gold":           { "shader": "standard" },
+    "metal_dark":     { "shader": "standard" },
+    "glass":          { "shader": "standard" },
+    "leaves":         { "shader": "standard" },
+    "river":          { "shader": "standard" },
+    "lantern_glow":   { "shader": "standard" },
+    "neon_cyan":      { "shader": "standard" },
+    "neon_magenta":   { "shader": "standard" },
+
+    "item_metal":        { "shader": "standard", "color": "#b9bfd0", "metalness": 0.35, "roughness": 0.45 },
+    "item_metal_dark":   { "shader": "standard", "color": "#4a4f5c", "metalness": 0.3,  "roughness": 0.55 },
+    "item_wood":         { "shader": "standard", "color": "#8b5a2b", "metalness": 0.0,  "roughness": 0.85 },
+    "item_leather":      { "shader": "standard", "color": "#5c3a24", "metalness": 0.0,  "roughness": 0.9 },
+    "item_cork":         { "shader": "standard", "color": "#c49a6c", "metalness": 0.0,  "roughness": 0.9 },
+    "item_cloth":        { "shader": "standard", "color": "#e8dcc0", "metalness": 0.0,  "roughness": 0.9 },
+    "item_glass":        { "shader": "standard", "color": "#d8f0ff", "metalness": 0.0,  "roughness": 0.45, "opacity": 0.3 },
+    "item_liquid_green": { "shader": "standard", "color": "#44bb66", "emissive": "#1d5a2e", "metalness": 0.0, "roughness": 0.5 },
+    "item_liquid_red":   { "shader": "standard", "color": "#d63a3a", "emissive": "#5a1414", "metalness": 0.0, "roughness": 0.5 },
+    "item_liquid_blue":  { "shader": "standard", "color": "#4488dd", "emissive": "#1a3a70", "metalness": 0.0, "roughness": 0.5 },
+    "item_liquid_purple":{ "shader": "standard", "color": "#aa44cc", "emissive": "#3e1650", "metalness": 0.0, "roughness": 0.5 },
+    "item_gold":         { "shader": "standard", "color": "#ffcc33", "emissive": "#3a2a00", "metalness": 0.35, "roughness": 0.45 },
+    "item_feather":      { "shader": "standard", "color": "#ff9a3c", "metalness": 0.0,  "roughness": 0.8 },
+    "item_rubber":       { "shader": "standard", "color": "#7a2e22", "metalness": 0.0,  "roughness": 0.8 },
+    "item_glow":         { "shader": "standard", "color": "#fff2b0", "emissive": "#ffd866", "emissiveIntensity": 1.6, "metalness": 0.0, "roughness": 0.6 }
+  }
+}

@@ -91,10 +91,12 @@ const DEFAULT_CAMERA_CONFIG: CameraManagerConfig = {
 
   spotlight: {
     enabled: true,
-    intensity: 3.6,
-    angle: 1 * (Math.PI / 180),
-    penumbra: 0.15,
-    decay: 1.5,
+    // Night lantern-like pool: warm, contained, never blows out (the custom
+    // shaders cap its contribution; penumbra = fraction of the cone that fades)
+    intensity: 1.6,
+    angle: 14 * (Math.PI / 180),
+    penumbra: 0.5,
+    decay: 1,
     distance: 173,
     height: 25,
     offset: -0.5,
@@ -135,6 +137,8 @@ export class CameraManager {
   // Third-person orbit state
   private tpYaw: number = 0
   private tpPitch: number = 0.3
+  /** Field-ability lock sweep (aimAt): eased yaw/pitch toward a target; any look input cancels it. */
+  private aimSweep: { fromYaw: number; toYaw: number; fromPitch: number; toPitch: number; t: number; dur: number; lastYaw: number; lastPitch: number } | null = null
   /** Eased right-stick angular velocity (rad/s) and full-tilt hold time — GamepadLook. */
   private gpLookVel = new THREE.Vector2()
   private gpFullTiltTime = 0
@@ -374,7 +378,7 @@ export class CameraManager {
       return
     }
 
-    this.playerSpotlight = new THREE.SpotLight(0xffffff, this.config.spotlight.intensity)
+    this.playerSpotlight = new THREE.SpotLight(0xffe9c4, this.config.spotlight.intensity)
     this.playerSpotlight.position.set(0, 40, -20)
     this.playerSpotlight.angle = this.config.spotlight.angle
     this.playerSpotlight.penumbra = this.config.spotlight.penumbra
@@ -566,6 +570,7 @@ export class CameraManager {
 
   private updateThirdPersonCamera(deltaTime: number): void {
     const cfg = this.config.thirdPerson
+    this.stepAimSweep(deltaTime)
 
     const desiredPos = new THREE.Vector3()
     desiredPos.x = Math.sin(this.tpYaw) * Math.cos(this.tpPitch) * cfg.distance
@@ -815,6 +820,57 @@ export class CameraManager {
   /** Place the third-person camera at this orbit yaw (0 = behind a player facing −z). */
   public setThirdPersonYaw(yaw: number): void {
     this.tpYaw = yaw
+  }
+
+  public getThirdPersonPitch(): number {
+    return this.tpPitch
+  }
+
+  /**
+   * Sweep the third-person orbit so the camera looks past the player at `target`
+   * (field-ability lock). Mouse / stick / touch look during the sweep cancels it.
+   */
+  public aimAt(target: THREE.Vector3, duration = 0.35): void {
+    const dx = target.x - this.playerPosition.x
+    const dz = target.z - this.playerPosition.z
+    if (dx * dx + dz * dz < 1e-4) return
+    // Camera sits at player + (sin yaw, ·, cos yaw)·d, so behind = opposite the target
+    let toYaw = Math.atan2(-dx, -dz)
+    // shortest way round
+    while (toYaw - this.tpYaw > Math.PI) toYaw -= Math.PI * 2
+    while (toYaw - this.tpYaw < -Math.PI) toYaw += Math.PI * 2
+    const cfg = this.config.thirdPerson
+    // Low targets: look slightly down at them; keep the player's own pitch otherwise
+    const toPitch = Math.max(cfg.pitchMin, Math.min(cfg.pitchMax, Math.max(this.tpPitch, 0.22)))
+    this.aimSweep = {
+      fromYaw: this.tpYaw, toYaw, fromPitch: this.tpPitch, toPitch,
+      t: 0, dur: Math.max(0.05, duration), lastYaw: this.tpYaw, lastPitch: this.tpPitch,
+    }
+  }
+
+  public isAimSweeping(): boolean {
+    return this.aimSweep !== null
+  }
+
+  public cancelAim(): void {
+    this.aimSweep = null
+  }
+
+  private stepAimSweep(dt: number): void {
+    const s = this.aimSweep
+    if (!s) return
+    // Look input moved the orbit since our last write: the player takes over
+    if (Math.abs(this.tpYaw - s.lastYaw) > 1e-4 || Math.abs(this.tpPitch - s.lastPitch) > 1e-4) {
+      this.aimSweep = null
+      return
+    }
+    s.t = Math.min(1, s.t + dt / s.dur)
+    const k = s.t * s.t * (3 - 2 * s.t)
+    this.tpYaw = s.fromYaw + (s.toYaw - s.fromYaw) * k
+    this.tpPitch = s.fromPitch + (s.toPitch - s.fromPitch) * k
+    s.lastYaw = this.tpYaw
+    s.lastPitch = this.tpPitch
+    if (s.t >= 1) this.aimSweep = null
   }
 
   /** Debug-only: get orbit controls for freeview. */

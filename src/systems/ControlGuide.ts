@@ -92,9 +92,11 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
     },
     {
       title: '✦ Aiming a field ability',
-      note: 'Abilities that act on things (Fire on a dead tree, Frost on water…) let you choose targets first.',
+      note: 'Abilities that act on things (Fire on a dead tree, Frost on water…) let you choose targets first. Everything the ability can affect glows in its colour; the locked target glows brighter and shows its name.',
       rows: [
-        { keys: ['A', '/', 'D'], action: 'Highlight a target (or point at it with the mouse after Esc)' },
+        { keys: ['Mouse look'], action: 'Turn the camera: the lock snaps to the target you look toward' },
+        { keys: ['Q', '/', 'E', '/', 'Wheel'], action: 'Snap the lock to the previous / next target (the camera swings to it)' },
+        { keys: ['A', '/', 'D'], action: 'Highlight a target, CAST or Back (or point at it with the mouse after Esc)' },
         { keys: ['K', '/', 'Left click'], action: 'Select it — with enough EP select several, then CAST' },
         { keys: ['L', '/', 'Esc', '/', 'Right click'], action: 'Back to the abilities ring (nothing spent)' },
       ],
@@ -179,6 +181,17 @@ const GUIDE: Record<GuideDevice, GuideSection[]> = {
         { keys: ['Near person'], action: 'A TALK prompt appears — A to talk' },
         { keys: ['Near enemy'], action: 'A FIGHT prompt appears — B to fight; hostile enemies may also start a battle themselves' },
         { keys: ['Near item'], action: 'A ! prompt appears — A to pick it up' },
+      ],
+    },
+    {
+      title: '✦ Aiming a field ability',
+      note: 'Everything the ability can affect glows in its colour; the locked target glows brighter and shows its name.',
+      rows: [
+        { keys: ['Right stick'], action: 'Turn the camera: the lock snaps to the target you look toward' },
+        { keys: ['LB', '/', 'RB'], action: 'Snap the lock to the previous / next target (the camera swings to it)' },
+        { keys: ['◀', '/', '▶'], action: 'Highlight a target, CAST or Back' },
+        { keys: ['A'], action: 'Select it — with enough EP select several, then CAST' },
+        { keys: ['B', '/', 'X'], action: 'Back to the abilities ring (nothing spent)' },
       ],
     },
     {

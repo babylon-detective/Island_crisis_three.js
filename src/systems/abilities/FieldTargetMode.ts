@@ -5,6 +5,12 @@
  * thing: target mode highlights everything that ability can act on (spawned
  * interactables, the level's dead trees, open water…) and the player chooses.
  *
+ *   Every valid target glows in the element colour (FieldHighlighter); the
+ *   locked one glows brighter with a label. Turning the camera (mouse look,
+ *   right stick, touch drag) snap-locks the target nearest the aim line.
+ *
+ *   Q / E, gamepad LB / RB, wheel   — snap the lock to the previous / next target
+ *                                    (the camera sweeps to frame it)
  *   A / D, ◀ ▶, stick, mouse move  — move the cursor (candidates · CAST · Back)
  *   K / gamepad A / left click     — select / unselect the highlighted target
  *                                    (with one target allowed it casts at once;
@@ -22,6 +28,14 @@ import type { EnvironmentActables } from './EnvironmentActables'
 import type { PlayerController } from '../PlayerController'
 import type { VFXSystem, VFXHandle } from '../vfx/VFXSystem'
 import { ELEMENT_VFX_COLORS } from '../vfx/AbilityVFXTable'
+import { FieldHighlighter } from './FieldHighlighter'
+
+/** Camera hooks for the lock (CameraManager). */
+export interface FieldAimCamera {
+  getYaw(): number
+  aimAt(target: THREE.Vector3): void
+  isSweeping(): boolean
+}
 
 type Marker = VFXHandle & { moveTo(p: THREE.Vector3, seconds?: number): void }
 
@@ -37,6 +51,8 @@ export interface FieldTargetModeDeps {
   playSfx?: (name: 'hover' | 'confirm' | 'menuClose' | 'dud' | 'menuOpen') => void
   /** Back from target mode: reopen the abilities ring. */
   onBack?: () => void
+  /** Third-person orbit, for the snap-lock (optional). */
+  aim?: FieldAimCamera
 }
 
 export class FieldTargetMode {
@@ -53,6 +69,10 @@ export class FieldTargetMode {
   private lastTouchAt = 0
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e)
   private readonly onMouseMove = (e: MouseEvent) => this.handleMouseMove(e)
+  private readonly onWheel = (e: WheelEvent) => this.handleWheel(e)
+  private highlighter: FieldHighlighter | null = null
+  private lastAimYaw = NaN
+  private lastWheelAt = 0
 
   constructor(private readonly deps: FieldTargetModeDeps) {}
 
@@ -88,9 +108,19 @@ export class FieldTargetMode {
     this.maxTargets = abilities.fieldMaxTargets(abilityId)
     player.setCastLock(true)
     window.addEventListener('keydown', this.onKey, true)
+    window.addEventListener('wheel', this.onWheel, { passive: false })
     this.deps.canvas.addEventListener('mousemove', this.onMouseMove)
+    this.highlighter = new FieldHighlighter(
+      this.candidates,
+      inst => this.meshesOf(inst),
+      this.colors(),
+      this.deps.vfx,
+      inst => this.deps.field.labelOf(inst),
+    )
     this.buildPanel()
     this.refresh()
+    this.deps.aim?.aimAt(this.candidates[0].root.position)
+    this.lastAimYaw = NaN
     this.deps.playSfx?.('menuOpen')
     return true
   }
@@ -102,7 +132,10 @@ export class FieldTargetMode {
     const targets = this.selected.size ? [...this.selected] : [this.candidates[this.cursor]].filter(Boolean)
     this.active = false
     window.removeEventListener('keydown', this.onKey, true)
+    window.removeEventListener('wheel', this.onWheel)
     this.deps.canvas.removeEventListener('mousemove', this.onMouseMove)
+    this.highlighter?.dispose()
+    this.highlighter = null
     this.cursorMarker?.stop()
     this.cursorMarker = null
     for (const m of this.selectMarkers.values()) m.stop()
@@ -129,6 +162,66 @@ export class FieldTargetMode {
     this.cursor = (this.cursor + (dir > 0 ? 1 : -1) + n) % n
     this.deps.playSfx?.('hover')
     this.refresh()
+    this.frameCursor()
+  }
+
+  /** Q / E, LB / RB, wheel: snap the lock to the previous / next target; the camera follows. */
+  cycleLock(dir: number): void {
+    if (!this.active || !this.candidates.length) return
+    const n = this.candidates.length
+    const from = this.cursor < n ? this.cursor : (dir > 0 ? -1 : 0)
+    this.cursor = (from + (dir > 0 ? 1 : -1) + n) % n
+    this.deps.playSfx?.('hover')
+    this.refresh()
+    this.frameCursor()
+  }
+
+  /** Per frame: camera-driven snap-lock, glow pulse, lock bracket. */
+  update(dt: number): void {
+    if (!this.active || !this.highlighter) return
+    const aim = this.deps.aim
+    if (aim && !aim.isSweeping()) {
+      const yaw = aim.getYaw()
+      // Only when the player turned the camera (so CAST / Back stay reachable)
+      if (Number.isFinite(this.lastAimYaw) && Math.abs(yaw - this.lastAimYaw) > 1e-3) {
+        const pick = this.highlighter.pickByAim(this.deps.player.getPosition(), yaw, this.candidates)
+        const i = pick ? this.candidates.indexOf(pick) : -1
+        if (i >= 0 && i !== this.cursor) {
+          this.cursor = i
+          this.deps.playSfx?.('hover')
+          this.refresh()
+        }
+      }
+      this.lastAimYaw = yaw
+    } else {
+      this.lastAimYaw = NaN
+    }
+    this.highlighter.update(dt, this.deps.camera(), this.deps.canvas, this.deps.player.getPosition())
+  }
+
+  private frameCursor(): void {
+    const cur = this.candidates[this.cursor]
+    if (cur) this.deps.aim?.aimAt(cur.root.position)
+  }
+
+  private meshesOf(inst: Interactable): THREE.Mesh[] {
+    const env = this.deps.env?.meshesOf(inst.id)
+    if (env) return env
+    const out: THREE.Mesh[] = []
+    inst.visual?.traverse(o => {
+      const m = o as THREE.Mesh
+      if (m.isMesh && !(m as THREE.SkinnedMesh).isSkinnedMesh) out.push(m)
+    })
+    return out
+  }
+
+  private handleWheel(e: WheelEvent): void {
+    if (!this.active || Math.abs(e.deltaY) < 1) return
+    e.preventDefault()
+    const now = performance.now()
+    if (now - this.lastWheelAt < 160) return
+    this.lastWheelAt = now
+    this.cycleLock(e.deltaY > 0 ? 1 : -1)
   }
 
   /** K / A / left click on the highlighted slot. */
@@ -165,6 +258,9 @@ export class FieldTargetMode {
     else if (code === 'KeyD' || code === 'ArrowRight' || code === 'KeyS' || code === 'ArrowDown') this.navigate(1)
     else if ((code === 'KeyK' || code === 'Enter' || code === 'Space') && !e.repeat) this.confirm()
     else if ((code === 'KeyL' || code === 'Escape' || code === 'Backspace' || code === 'KeyJ' || code === 'KeyX') && !e.repeat) this.back()
+    else if (code === 'KeyQ' || code === 'KeyE') { if (!e.repeat) this.cycleLock(code === 'KeyE' ? 1 : -1) }
+    // Leader swap (O / U) and the Deep Menu (I / Z) wait until aiming is over
+    else if (code === 'KeyO' || code === 'KeyU' || code === 'KeyI' || code === 'KeyZ') { /* swallowed */ }
     else handled = false
     if (handled) {
       e.preventDefault()
@@ -231,6 +327,7 @@ export class FieldTargetMode {
       }
     }
     if (cur) this.deps.player.faceTowards(cur.root.position)
+    this.highlighter?.setLocked(cur ?? null)
     this.renderPanel()
   }
 

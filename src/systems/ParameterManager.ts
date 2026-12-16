@@ -110,7 +110,7 @@ export const DEFAULT_PARAMETER_SETS: Record<ParameterCategory, ParameterSet> = {
     lastModified: Date.now(),
     parameters: [
       // Output (RetroPostProcessingSystem)
-      { id: 'exposure', category: 'lighting', type: 'number', min: 0.2, max: 3, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Exposure (before ACES)' },
+      { id: 'exposure', category: 'lighting', type: 'number', min: 0.2, max: 3, step: 0.05, defaultValue: 0.85, currentValue: 0.85, description: 'Exposure (before ACES)' },
       { id: 'toneMapping', category: 'lighting', type: 'boolean', defaultValue: true, currentValue: true, description: 'ACES tone mapping + sRGB output' },
       // Sun / ambient (main.ts)
       { id: 'ambientStrength', category: 'lighting', type: 'number', min: 0, max: 3, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Sky / ground ambient strength' },
@@ -124,7 +124,7 @@ export const DEFAULT_PARAMETER_SETS: Record<ParameterCategory, ParameterSet> = {
       { id: 'godRayMaxDistance', category: 'lighting', type: 'number', min: 10, max: 150, step: 5, defaultValue: 60, currentValue: 60, description: 'Sun shaft march distance', unit: 'm' },
       { id: 'godRaySteps', category: 'lighting', type: 'number', min: 4, max: 32, step: 1, defaultValue: 16, currentValue: 16, description: 'Sun shaft march steps' },
       { id: 'godRayAnisotropy', category: 'lighting', type: 'number', min: 0, max: 0.9, step: 0.05, defaultValue: 0.55, currentValue: 0.55, description: 'Sun shaft forward scattering' },
-      { id: 'godRayStrength', category: 'lighting', type: 'number', min: 0, max: 4, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Sun shaft strength' },
+      { id: 'godRayStrength', category: 'lighting', type: 'number', min: 0, max: 4, step: 0.05, defaultValue: 0.6, currentValue: 0.6, description: 'Sun shaft strength' },
       // Lanterns (LocalLightSystem)
       { id: 'lanternStrength', category: 'lighting', type: 'number', min: 0, max: 4, step: 0.05, defaultValue: 1.0, currentValue: 1.0, description: 'Indoor lantern strength' }
     ]

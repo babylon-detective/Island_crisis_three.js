@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { SHADERS } from '../shaderImports'
+import { sceneLightUniforms } from './SceneLighting'
 
 // ============================================================================
 // Distance LOD System — manages distance-based rendering for the toon/retro
@@ -105,6 +106,7 @@ export class DistanceLODSystem {
           uOutlineWidth:    { value: 0.4 },
           uDitherFade:      { value: 0.0 },
           uAmbientBoost:    { value: 0.05 },
+          ...sceneLightUniforms(),
         },
         vertexShader: silhouetteVert,
         fragmentShader: silhouetteFrag,

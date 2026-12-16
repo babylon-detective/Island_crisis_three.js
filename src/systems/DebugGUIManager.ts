@@ -1,5 +1,6 @@
 import { GUI } from 'three/examples/jsm/libs/lil-gui.module.min.js'
 import * as THREE from 'three'
+import { SCENE_LIGHT_UNIFORMS } from './SceneLighting'
 import { logger, LogModule } from './Logger'
 import { SHOT_PARAMS, SHOT_PARAMS_MOBILE, type BattleShotType } from './BattleCameraController'
 import type { BattleAnimSync } from './BattleAnimSync'
@@ -504,6 +505,9 @@ export class DebugGUIManager {
     const params = {
       dithering: retroConfig.ditheringEnabled ?? (retroConfig.ditherAmount > 0.0001),
       ditherAmount: Math.max(retroConfig.ditherAmount, 0.3),
+      exposure: retroConfig.exposure,
+      contrast: retroConfig.contrast,
+      saturation: retroConfig.saturation,
       blackFloor: retroConfig.blackFloor,
       whiteCeiling: retroConfig.whiteCeiling,
       accentThreshold: retroConfig.accentThreshold,
@@ -520,12 +524,41 @@ export class DebugGUIManager {
 
     const applyTone = () => retro.setTonalRange(params.blackFloor, params.whiteCeiling)
     const applyAccent = () => retro.setAccentDetection(params.accentThreshold, params.accentRadius)
+    folder.add(params, 'exposure', 0.2, 2, 0.01).name('Exposure').onChange((v: number) => retro.setExposure(v))
+    folder.add(params, 'contrast', 0.5, 2, 0.01).name('Contrast').onChange((v: number) => retro.setContrast(v))
+    folder.add(params, 'saturation', 0, 2, 0.01).name('Saturation').onChange((v: number) => retro.setSaturation(v))
     folder.add(params, 'blackFloor', 0, 0.3, 0.005).name('Black Floor').onChange(applyTone)
     folder.add(params, 'whiteCeiling', 0.7, 1, 0.005).name('White Ceiling').onChange(applyTone)
     folder.add(params, 'accentThreshold', 0.02, 0.5, 0.01).name('Accent Threshold').onChange(applyAccent)
     folder.add(params, 'accentRadius', 1, 20, 0.5).name('Accent Radius (px)').onChange(applyAccent)
 
     this.addPrintButton(folder, '\uD83E\uDDEA Post FX', () => params)
+    folder.close()
+
+    this.setupAtmosphereControls(gui)
+  }
+
+  /** Aerial perspective: distance → neutral grey silhouettes (SCENE_LIGHT_UNIFORMS). */
+  private setupAtmosphereControls(gui: GUI): void {
+    const folder = gui.addFolder('\uD83C\uDF2B\uFE0F Atmosphere')
+    const p = SCENE_LIGHT_UNIFORMS.uAerialParams.value
+    const params = {
+      near: p.x,
+      far: p.y,
+      keepSaturation: p.z,
+      strength: p.w,
+      haze: SCENE_LIGHT_UNIFORMS.uAerialHaze.value,
+    }
+    const apply = () => {
+      p.set(params.near, Math.max(params.far, params.near + 1), params.keepSaturation, params.strength)
+      SCENE_LIGHT_UNIFORMS.uAerialHaze.value = params.haze
+    }
+    folder.add(params, 'near', 0, 200, 1).name('Start (m)').onChange(apply)
+    folder.add(params, 'far', 20, 800, 5).name('Full (m)').onChange(apply)
+    folder.add(params, 'keepSaturation', 0, 1, 0.01).name('Colour kept').onChange(apply)
+    folder.add(params, 'strength', 0, 1, 0.01).name('Grey strength').onChange(apply)
+    folder.add(params, 'haze', 0, 1, 0.01).name('Haze').onChange(apply)
+    this.addPrintButton(folder, '\uD83C\uDF2B\uFE0F Atmosphere', () => params)
     folder.close()
   }
 

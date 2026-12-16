@@ -18,6 +18,39 @@ Grading (contrast, saturation, quantize, dither, the accent curve) then runs in 
 space. `toneMapping` off skips steps 3–4, which is useful for comparisons.
 `skyConfig.exposure` only affects the direct-render fallback.
 
+**Value range (deliberately not washed out):** `exposure` 0.85, `contrast` 1.15,
+tone band `blackFloor` 0.02 / `whiteCeiling` 0.95 (the old 0.08 / 0.88 band read as a
+milky veil). All are live in the debug editor's **Post FX** folder. Other brightness
+budget: day sky ambient (0.26, 0.30, 0.36), `applyLighting` rim 0.05–0.18, character
+`uBrightBoost` 0.08 and `uRimStrength` 0.3 (the rim dims with the dominant light at
+night), god rays strength 0.6 / enclosureBoost 10.
+
+**Night spotlight:** warm `#ffe9c4`, intensity 1.6, 14° cone, penumbra 0.5 (three.js
+meaning: the fraction of the cone that fades — the custom shaders now use the same
+meaning), quadratic distance falloff; in `applyLighting` its contribution is capped at
+1.2 and its colour mix clamped, so the pool never blows out to white.
+
+## Aerial perspective (distance → neutral grey)
+
+Near objects keep their full value range (highlights, core and soft shadows). With
+distance, colours **desaturate and their values compress toward a neutral grey**, so far
+hills and buildings read as greyish silhouettes with a touch of colour — never lighter or
+bluer.
+
+- Shared uniforms in `SCENE_LIGHT_UNIFORMS`: `uAerialColor` (neutral grey by day
+  (0.32, 0.33, 0.35), near-black blue-grey at night, set in `main.ts updateAmbient`),
+  `uAerialParams` (near 25 m, far = quality-tier `fogFar`, colour kept 0.15, strength
+  0.85) and `uAerialHaze` 0.35 (only the far end melts into the haze colour).
+- Custom shaders: `applyAerial()` in `common/lighting-fragment.glsl` (land, sand, wood,
+  concrete, climb, characters). It replaced `applyFog`, which faded toward white-blue.
+- Far LOD silhouettes (`silhouette-fragment.glsl`): lit by the hemisphere ambient (dark
+  at night) and fully greyed.
+- Built-in materials: `installAerialFogChunk()` replaces three's `fog_fragment` with the
+  same curve; `scene.fog` carries the colour and near / far. Saturation / strength / haze
+  are compiled in as constants for these (near / far and colour stay live).
+- Ocean haze uses the same neutral greys.
+- Tune in the debug editor's **Atmosphere** folder.
+
 ## Sun and shadows (main.ts)
 
 - **Key light** (`keyLight`, DirectionalLight):
@@ -31,6 +64,10 @@ space. `toneMapping` off skips steps 3–4, which is useful for comparisons.
   - The box is ±`shadowExtent` (45 m).
   - At night `shadow.autoUpdate = false` skips the shadow pass. Toggling `castShadow`
     instead would recompile every material.
+  - The frozen map must not be sampled at night. `updateShadowFollow()` writes the shared
+    `uSunShadowOff` uniform (`SCENE_LIGHT_UNIFORMS`): 0 by day, fading to 1 as the shader
+    sun intensity falls below 0.15. `calculateSunShadow()` fades the sun shadow out by it.
+    Without this, the last daylight tree shadows stayed painted under the night spotlight.
 - **Shared shadow code**, used by the land, sand, concrete, wood, climb, character and ocean
   shaders:
   - Lives in `src/shaders/common/shadow-fragment.glsl`.
@@ -38,6 +75,14 @@ space. `toneMapping` off skips steps 3–4, which is useful for comparisons.
   - It reads `shadowMapSize` and `shadowBias` from three's `directionalLightShadows[0]` /
     `spotLightShadows[0]`.
   - Out-of-frustum coordinates count as lit.
+  - **Each light is shadowed only by its own map.** `calculateSunShadow()` (gated by
+    `uSunShadowOff`) and `calculateSpotShadow()` are separate; `applyLighting()` multiplies
+    the sun term by the first and the player spotlight by the second.
+    `calculateShadows()` = `min()` of both, for single-light callers (characters, ocean).
+- **No baked light, by design.** Everything is lit dynamically through the day/night cycle,
+  so GLBs carry no lightmaps, AO, baked shadows or vertex-colour shading; textures are
+  albedo / emissive masks only (`public/models/materials/`). Baked daylight would show at
+  night.
 - **Every visible level mesh casts and receives.** `DistanceLODSystem` restores each
   mesh's original `castShadow` when it returns to full detail. Characters and NPCs cast,
   and receive through their own shader. The ocean receives (dimmed to 35%, not black).

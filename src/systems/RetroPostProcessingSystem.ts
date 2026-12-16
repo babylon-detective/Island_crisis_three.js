@@ -25,7 +25,7 @@ export class RetroPostProcessingSystem {
     colorLevels: 8.0,      // Number of color quantization levels (4-16 typical)
     ditheringEnabled: true,
     ditherAmount: 0.3,     // Dithering intensity (0.0-1.0)
-    contrast: 1.1,         // Contrast boost (kept mild — the tonal curve below sets the final range)
+    contrast: 1.15,        // Contrast boost (kept mild — the tonal curve below sets the final range)
     saturation: 1.1,       // Saturation boost
     resolutionScale: 0.75, // Downsample resolution (0.5 = half res, 1.0 = full)
     // Edge detection settings
@@ -38,14 +38,14 @@ export class RetroPostProcessingSystem {
     // on a soft toe/shoulder curve (hue preserved). Only local accents reach the
     // extremes, and only in their own direction: a highlight (brighter than its
     // neighbourhood) may reach pure white, a core shadow (darker) pure black.
-    blackFloor: 0.08,
-    whiteCeiling: 0.88,
+    blackFloor: 0.02,           // was 0.08: the lifted floor read as a milky veil
+    whiteCeiling: 0.95,
     accentThreshold: 0.22,      // Luminance gap vs. neighbourhood that counts as an accent
     accentRadius: 3.0,          // Neighbourhood radius in render-target pixels (small = thin accents)
     // Output: the scene renders linear into the target, so tone mapping and
     // the sRGB encode happen here (three skips both for render targets).
     toneMapping: true,          // ACES filmic
-    exposure: 1.0,
+    exposure: 0.85,
     outputSRGB: true
   }
   
@@ -441,6 +441,14 @@ export class RetroPostProcessingSystem {
   
   public setNormalEdgeThreshold(threshold: number): void {
     this.config.normalEdgeThreshold = Math.max(0, threshold)
+  }
+
+  public setContrast(contrast: number): void {
+    this.config.contrast = Math.max(0.5, Math.min(2, contrast))
+  }
+
+  public setSaturation(saturation: number): void {
+    this.config.saturation = Math.max(0, Math.min(2, saturation))
   }
 
   public setTonalRange(blackFloor: number, whiteCeiling: number): void {

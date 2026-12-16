@@ -21,6 +21,13 @@ uniform vec3 uGroundAmbient;
 uniform vec4 uLocalLightPos[4];    // xyz = world position, w = range (0 = off)
 uniform vec4 uLocalLightColor[4];  // rgb = colour * intensity
 
+// Aerial perspective (SCENE_LIGHT_UNIFORMS, main.ts updateAmbient): with distance
+// colours lose saturation and their values compress toward a neutral grey, so far
+// objects read as grey silhouettes with a hint of colour, never lighter / bluer.
+uniform vec3 uAerialColor;    // neutral haze grey (follows time of day)
+uniform vec4 uAerialParams;   // x = near, y = far, z = keep saturation, w = strength
+uniform float uAerialHaze;    // how much the far end melts into uAerialColor
+
 // Toon/cel shading controls (optional, defaults provided)
 #ifndef TOON_LEVELS
   #define TOON_LEVELS 3.0  // Number of distinct lighting bands
@@ -73,14 +80,16 @@ float calculateSpotlight(vec3 worldPosition, vec3 normal) {
   
   // Calculate angle between spotlight direction and fragment direction
   float spotlightDot = dot(normalize(uSpotlightDirection), spotlightDir);
-  float spotlightCutoff = cos(uSpotlightAngle);
-  float spotlightOuterCutoff = cos(uSpotlightAngle + uSpotlightPenumbra);
+  // three.js semantics: penumbra is the fraction of the cone that fades
+  float spotlightCutoff = cos(uSpotlightAngle * (1.0 - clamp(uSpotlightPenumbra, 0.0, 1.0)));
+  float spotlightOuterCutoff = cos(uSpotlightAngle);
   
   // Smooth falloff at spotlight edges
   float spotlightEffect = smoothstep(spotlightOuterCutoff, spotlightCutoff, spotlightDot);
   
-  // Distance attenuation
-  float attenuation = 1.0 - smoothstep(0.0, uSpotlightDistance, distanceToSpotlight);
+  // Distance attenuation (quadratic window, like a physical light)
+  float atten1 = clamp(1.0 - distanceToSpotlight / max(uSpotlightDistance, 1e-3), 0.0, 1.0);
+  float attenuation = atten1 * atten1;
   
   // Calculate spotlight contribution
   float spotlightNdotL = max(dot(normal, -spotlightDir), 0.0);
@@ -97,17 +106,18 @@ float calculateRimLighting(vec3 viewPosition, vec3 normal) {
   return rim * RIM_STRENGTH_MULTIPLIER;
 }
 
-// Apply atmospheric distance fog
-vec3 applyFog(vec3 color, vec3 viewPosition, float sunElevation) {
-  float distance = length(viewPosition - cameraPosition);
-  float fogFactor = smoothstep(200.0, 800.0, distance);
-  
-  // Fog color changes from night (dark blue) to day (light blue)
-  vec3 dayFogColor = vec3(0.8, 0.9, 1.0);
-  vec3 nightFogColor = vec3(0.1, 0.2, 0.4);
-  vec3 fogColor = mix(nightFogColor, dayFogColor, max(0.0, sunElevation));
-  
-  return mix(color, fogColor, fogFactor * 0.3);
+// Aerial perspective: distance desaturates and flattens values toward a neutral
+// grey (not toward white / sky blue). Near objects keep their full value range.
+vec3 applyAerial(vec3 color, vec3 worldPosition) {
+  float d = distance(worldPosition, cameraPosition);
+  float k = smoothstep(uAerialParams.x, max(uAerialParams.y, uAerialParams.x + 1.0), d);
+  if (k <= 0.0) return color;
+  float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  vec3 grey = mix(vec3(lum), color, uAerialParams.z);          // keep a hint of colour
+  float flatLum = mix(lum, dot(uAerialColor, vec3(0.2126, 0.7152, 0.0722)), 0.5);
+  vec3 flattened = grey * (flatLum / max(lum, 1e-4));            // compress the value range
+  color = mix(color, flattened, k * uAerialParams.w);
+  return mix(color, uAerialColor, k * k * uAerialHaze);          // far end melts into the haze
 }
 
 // Main lighting function - applies sun, spotlight, shadows, rim lighting, and fog
@@ -126,24 +136,27 @@ vec3 applyLighting(
   
   float sunElevation = lightDirection.y;
 
-  // Apply shadow to sun lighting
-  float sunLighting = sunDot * 0.8 * shadow;
+  // Each light is shadowed only by its own map. `shadow` (the caller's combined
+  // value) is kept in the signature for compatibility; the sun term uses the
+  // sun map (gated off at night) and the spotlight uses only the spot map.
+  float sunShadow = calculateSunShadow();
+  float sunLighting = sunDot * 0.8 * sunShadow;
   #if TOON_ENABLED > 0
     sunLighting = quantizeLighting(sunLighting, TOON_LEVELS);
   #endif
 
   // === SPOTLIGHT LIGHTING ===
-  float spotlightContribution = calculateSpotlight(worldPosition, normal);
+  float spotlightContribution = min(calculateSpotlight(worldPosition, normal), 1.2);
   #ifdef USE_SHADOWMAP
     #if NUM_SPOT_LIGHT_SHADOWS > 0
-      spotlightContribution *= shadow;
+      spotlightContribution *= calculateSpotShadow();
     #endif
   #endif
 
   // === COLOR AND LIGHTING ===
   // Light color changes from night (blue) to day (sun color)
   vec3 lightColor = mix(vec3(0.2, 0.3, 0.6), uSunColor, max(0.0, sunElevation) * uSunIntensity);
-  lightColor = mix(lightColor, uSpotlightColor, spotlightContribution * 0.5);
+  lightColor = mix(lightColor, uSpotlightColor, clamp(spotlightContribution * 0.5, 0.0, 1.0));
 
   vec3 direct = lightColor * (sunLighting + spotlightContribution * 0.8);
   vec3 ambient = icHemiAmbient(normal);
@@ -154,11 +167,11 @@ vec3 applyLighting(
   float rim = calculateRimLighting(viewPosition, normal);
   
   // Rim strength varies with sun elevation
-  float rimStrength = mix(0.1, 0.3, max(0.0, sunElevation)) * uSunIntensity;
+  float rimStrength = mix(0.05, 0.18, max(0.0, sunElevation)) * uSunIntensity;
   finalColor += rim * baseColor * rimStrength;
   
   // === ATMOSPHERIC FOG ===
-  finalColor = applyFog(finalColor, viewPosition, sunElevation);
+  finalColor = applyAerial(finalColor, worldPosition);
   
   return finalColor;
 }

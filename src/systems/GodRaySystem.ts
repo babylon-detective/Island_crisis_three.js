@@ -43,10 +43,10 @@ export const GOD_RAY_DEFAULTS: GodRaySettings = {
   maxDistance: 60,
   steps: 16,
   anisotropy: 0.55,
-  strength: 1.0,
+  strength: 0.6,
   heightFalloff: 0.02,
   divisor: 4,
-  enclosureBoost: 20,
+  enclosureBoost: 10,
 }
 
 export interface SunSource {

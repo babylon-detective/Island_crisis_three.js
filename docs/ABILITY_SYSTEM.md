@@ -396,6 +396,8 @@ Picking an ability in the field ring that aims at things (`field.target:
 longer casts at the nearest object straight away.
 
 - **Highlighting:** every candidate in range is listed (`AbilitySystem.fieldCandidates` → `FieldInteractableSystem.findCandidates`, best first). The cursor candidate gets a white ground ring, and each selected one gets an element-coloured ring. A chip row shows `label · distance`, `✦ CAST`, `↩ Back`.
+- **Highlighter** (`abilities/FieldHighlighter.ts`): every candidate glows in the ability's element colour — an additive outline shell + inner rim (`src/shaders/highlight-*.glsl`) on child meshes that share the object's geometry (dead trees via `EnvironmentActables.meshesOf`, spawned pieces via `inst.visual`); objects without meshes (water spots) get a soft ground ring. Level / LOD materials are never touched; everything is removed when aiming ends. The locked target (= the cursor candidate) glows brighter and carries a `◇ name · distance` bracket.
+- **Snap-lock:** turning the camera (mouse look, right stick, touch drag) locks the candidate nearest the camera's aim line from the player (within 40°, 7° hysteresis). `Q / E`, `LB / RB` and the mouse wheel snap to the previous / next candidate and the camera sweeps to frame it (`CameraManager.aimAt`; any look input cancels the sweep). Entering target mode frames the best candidate. `O / U / I / Z` are swallowed while aiming.
 - **Controls:**
   - `A/D` / ◀ ▶ / stick / mouse hover move the cursor.
   - `K` / `A` / left click selects.

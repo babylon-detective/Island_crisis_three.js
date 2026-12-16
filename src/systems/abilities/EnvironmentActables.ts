@@ -67,6 +67,11 @@ export class EnvironmentActables {
     return this.trees.size
   }
 
+  /** The level meshes behind an env interactable (dead tree), e.g. for the field highlighter. */
+  meshesOf(id: string): THREE.Mesh[] | null {
+    return this.trees.get(id)?.meshes ?? null
+  }
+
   /** Ids of trees that are charred (or burning), for the save slot. */
   burnedIds(): string[] {
     return [...this.trees.keys()].filter(id => {

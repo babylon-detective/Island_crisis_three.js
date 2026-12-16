@@ -23,7 +23,7 @@
  */
 
 import * as THREE from 'three'
-import { createItemGeometry } from './ItemSystem'
+import { createItemObject, disposeItemObject, itemMaterials } from './ItemModels'
 import type { ItemSystem, InventorySlot, ItemEffect } from './ItemSystem'
 import type { CameraManager } from './CameraManager'
 import type { PlayerController } from './PlayerController'
@@ -681,7 +681,9 @@ export class InventoryDisplay {
   private makeSlotObject(slot: RingSlot): THREE.Object3D {
     if (slot.kind === 'item' && slot.item) {
       const mat = new THREE.MeshStandardMaterial({ color: slot.item.item.color, roughness: 0.5, metalness: 0.3, flatShading: true })
-      const mesh = new THREE.Mesh(createItemGeometry(slot.item.item.shape), mat)
+      // GLB model from public/models/items once loaded; re-apply highlight then
+      const mesh = createItemObject(slot.item.item, { primitiveMaterial: mat, onModel: () => this.refreshHighlight() })
+      mesh.userData.isItem = true
       mesh.scale.setScalar(ITEM_MESH_SCALE)
       mesh.userData.baseScale = ITEM_MESH_SCALE
       return mesh
@@ -752,7 +754,9 @@ export class InventoryDisplay {
 
   private clearRingObjects(ring: Ring): void {
     for (const obj of [...ring.objects, ...ring.labels]) {
-      if (obj instanceof THREE.Mesh) {
+      if (obj.userData.isItem) {
+        disposeItemObject(obj)
+      } else if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose()
         ;(obj.material as THREE.Material).dispose()
       } else if (obj instanceof THREE.Sprite) {
@@ -782,11 +786,17 @@ export class InventoryDisplay {
         const sel = activeTier && i === ring.selected
         const base = (obj.userData.baseScale as number) ?? ITEM_MESH_SCALE
         obj.scale.setScalar(base * (sel ? 1.6 : activeTier ? 1 : 0.75))
-        if (obj instanceof THREE.Mesh) {
-          const mat = obj.material as THREE.MeshStandardMaterial
-          mat.emissive.set(sel ? ring.color : 0x000000)
-          mat.emissiveIntensity = sel ? 0.4 : 0
-          mat.transparent = true
+        if (obj.userData.isItem) {
+          for (const m of itemMaterials(obj)) {
+            if (!(m instanceof THREE.MeshStandardMaterial)) continue
+            // Remember the authored glow (model emissive, glass opacity) once
+            m.userData.baseEmissive ??= m.emissive.getHex()
+            m.userData.baseEmissiveIntensity ??= m.emissiveIntensity
+            m.userData.baseOpacity ??= m.opacity
+            m.emissive.set(sel ? ring.color : m.userData.baseEmissive)
+            m.emissiveIntensity = sel ? 0.4 : m.userData.baseEmissiveIntensity
+            m.transparent = true
+          }
           obj.userData.baseOpacity = activeTier ? 1 : 0.35
         } else if (obj instanceof THREE.Sprite) {
           const blocked = ring.slots[i]?.blockedReason
@@ -829,8 +839,12 @@ export class InventoryDisplay {
         const ahead = (playerDist - d) / (RING_RADIUS * s)
         if (ahead > 0) vis = Math.min(vis, 1 - THREE.MathUtils.smoothstep(ahead, 0.15, 0.6))
       }
-      const mat = (obj as THREE.Mesh | THREE.Sprite).material as THREE.Material | undefined
-      if (mat) mat.opacity = base * vis
+      if (obj.userData.isItem) {
+        for (const m of itemMaterials(obj)) m.opacity = base * vis * ((m.userData.baseOpacity as number | undefined) ?? 1)
+      } else {
+        const mat = (obj as THREE.Mesh | THREE.Sprite).material as THREE.Material | undefined
+        if (mat) mat.opacity = base * vis
+      }
       obj.visible = vis > 0.02
     }
     for (const ring of this.rings) {

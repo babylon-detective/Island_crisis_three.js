@@ -12,7 +12,7 @@
  */
 
 import * as THREE from 'three'
-import { createItemGeometry } from './ItemSystem'
+import { createItemObject, disposeItemObject } from './ItemModels'
 import type { ItemSystem, ItemDefinition } from './ItemSystem'
 import type { SpawnSystem } from './SpawnSystem'
 import type { PlayerController } from './PlayerController'
@@ -60,7 +60,7 @@ export class ItemPickupSystem {
   // 3-D
   private alertSprite: THREE.Sprite
   private titleSprite: THREE.Sprite | null = null
-  private showcaseMesh: THREE.Mesh | null = null
+  private showcaseMesh: THREE.Object3D | null = null
 
   // DOM
   private overlayRoot: HTMLDivElement
@@ -252,9 +252,8 @@ export class ItemPickupSystem {
       depthWrite: false,
       fog: false,
     })
-    this.showcaseMesh = new THREE.Mesh(createItemGeometry(this.pickedItem.shape), mat)
+    this.showcaseMesh = createItemObject(this.pickedItem, { primitiveMaterial: mat, overlay: true, emissiveBoost: 0.2 })
     this.showcaseMesh.scale.setScalar(SHOWCASE_SCALE)
-    this.showcaseMesh.renderOrder = 1000
     this.deps.scene.add(this.showcaseMesh)
     this.updateShowcaseMesh(0)
 
@@ -350,11 +349,8 @@ export class ItemPickupSystem {
     sprite.material.dispose()
   }
 
-  private disposeMesh(mesh: THREE.Mesh | null): void {
-    if (!mesh) return
-    mesh.removeFromParent()
-    mesh.geometry.dispose()
-    ;(mesh.material as THREE.Material).dispose()
+  private disposeMesh(mesh: THREE.Object3D | null): void {
+    disposeItemObject(mesh)
   }
 
   dispose(): void {

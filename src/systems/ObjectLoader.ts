@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { sceneLightUniforms } from './SceneLighting'
+import { loadMaterialRegistry, getMaterialEntry, applyStandardEntry } from './MaterialRegistry'
 import { WATER_NAME_PATTERN } from './WaterSystem'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { ObjectManager } from './ObjectManager'
@@ -646,12 +647,12 @@ export class ObjectLoader {
 
         // ---- shading ----
         uAmbient:         { value: 0.55 },
-        uBrightBoost:     { value: 0.18 },
+        uBrightBoost:     { value: 0.08 },
         uBands:           { value: 3.0 },
 
         // ---- rim / back light ----
         uRimColor:        { value: new THREE.Color(1.0, 1.0, 1.0) },
-        uRimStrength:     { value: 0.45 },
+        uRimStrength:     { value: 0.3 },
         uRimPower:        { value: 2.5 },
 
         // ---- specular ----
@@ -705,7 +706,8 @@ export class ObjectLoader {
    *
    * • Meshes whose name starts with "COL" or "collision" (case-insensitive)
    *   are hidden and baked into a HeightmapCollider for O(1) ground queries.
-   * • Materials named "land", "sand", "concrete" and "wood" get the matching level ShaderMaterial.
+   * • Material names are looked up in public/models/materials/materials.json
+   *   (MaterialRegistry): land / sand / concrete / wood → matching level ShaderMaterial.
    * • Other materials are kept as-is (MeshStandardMaterial).
    *
    * Returns { collisionMeshes, visibleMeshes } so the caller can register
@@ -723,6 +725,8 @@ export class ObjectLoader {
     const collisionMeshes: THREE.Mesh[] = []
     const visibleMeshes: THREE.Mesh[] = []
     const waterMeshes: THREE.Mesh[] = []
+
+    await loadMaterialRegistry()
 
     const model = await this.loadGLTFModel(
       '/models/environments/level_01.glb',
@@ -924,23 +928,23 @@ export class ObjectLoader {
       const replacedMats: THREE.Material[] = []
 
       for (const mat of materials) {
-        const matName = mat.name.toLowerCase()
+        // Shader family + palette from public/models/materials/materials.json
+        const entry = getMaterialEntry(mat.name)
 
-        if (matName === 'land') {
+        if (entry.shader === 'land') {
           replacedMats.push(await getLandMaterial())
-        } else if (matName === 'concrete') {
+        } else if (entry.shader === 'concrete') {
           replacedMats.push(await getConcreteMaterial())
-        } else if (matName === 'sand') {
+        } else if (entry.shader === 'sand') {
           replacedMats.push(await getSandMaterial())
-        } else if (matName === 'wood') {
+        } else if (entry.shader === 'wood') {
           replacedMats.push(await getWoodMaterial())
         } else {
           // Keep original material as MeshStandardMaterial. There is no
           // environment map, so fully metallic surfaces (Gold, Metal_Dark)
-          // would render near-black: cap metalness for the retro look.
-          if (mat instanceof THREE.MeshStandardMaterial || mat instanceof THREE.MeshPhysicalMaterial) {
-            if (mat.metalness > 0.35) mat.metalness = 0.35
-            if (mat.roughness < 0.45) mat.roughness = 0.45
+          // would render near-black: the registry caps metalness / floors roughness.
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            applyStandardEntry(mat, entry)
             replacedMats.push(mat)
           } else {
             replacedMats.push(new THREE.MeshStandardMaterial({

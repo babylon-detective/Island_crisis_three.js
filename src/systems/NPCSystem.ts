@@ -194,10 +194,10 @@ export class NPCSystem {
           uLight2Color:     { value: new THREE.Color(0.6, 0.7, 1.0) },
           uLight2Intensity: { value: 0.0 },
           uAmbient:         { value: 0.55 },
-          uBrightBoost:     { value: npcClass === 'white' ? 0.55 : 0.18 },
+          uBrightBoost:     { value: npcClass === 'white' ? 0.3 : 0.08 },
           uBands:           { value: 3.0 },
           uRimColor:        { value: new THREE.Color(1.0, 1.0, 1.0) },
-          uRimStrength:     { value: npcClass === 'white' ? 1.2 : 0.45 },
+          uRimStrength:     { value: npcClass === 'white' ? 0.7 : 0.3 },
           uRimPower:        { value: 2.5 },
           uSpecStrength:    { value: 0.15 },
           uSpecPower:       { value: 32.0 },
@@ -430,8 +430,8 @@ export class NPCSystem {
       applyBodyLook(model, null)
       model.traverse(c => {
         const u = ((c as THREE.Mesh).material as THREE.ShaderMaterial | undefined)?.uniforms
-        if (u?.uBrightBoost) u.uBrightBoost.value = 0.18
-        if (u?.uRimStrength) u.uRimStrength.value = 0.45
+        if (u?.uBrightBoost) u.uBrightBoost.value = 0.08
+        if (u?.uRimStrength) u.uRimStrength.value = 0.3
       })
     }
     model.traverse(c => { c.castShadow = false; c.receiveShadow = false; c.frustumCulled = false })

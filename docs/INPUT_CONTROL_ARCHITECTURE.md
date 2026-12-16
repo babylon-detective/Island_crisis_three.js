@@ -180,7 +180,7 @@ The core rule is still:
 | Context | Keys |
 |---|---|
 | Navigation | `WASD` move (runs by default) · hold `Shift` walk · `K` / left click talk / confirm · `L` / right click fight · `X` or `J` Quick Menu · `Z` or `I` Deep Menu · `O` / `U` next / previous leader · `Enter` pause · `Esc` release mouse look |
-| Field target mode | `A/D` (or `W/S`) target · `K` select (casts at once when only one target is allowed) · `K` on CAST casts · `L` / `Esc` / `J` back |
+| Field target mode | camera look snap-locks the target nearest the aim line · `Q/E` / wheel (gamepad `LB/RB`) snap to previous / next target · `A/D` (or `W/S`) target · `K` select (casts at once when only one target is allowed) · `K` on CAST casts · `L` / `Esc` / `J` back |
 | Quick menu | `A/D` slot · `W/S` ring · `K` use · `J` close |
 | System Menu | `A/D` card · `W/S` row · `K` select · `I` close · `Q/E` turn the PARTY model |
 | Save slots | `W/S` slot · `K` record / load / confirm · `L` or `Esc` back |

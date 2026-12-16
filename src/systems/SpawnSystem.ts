@@ -15,7 +15,7 @@
  */
 
 import * as THREE from 'three'
-import { createItemGeometry } from './ItemSystem'
+import { createItemObject, disposeItemObject } from './ItemModels'
 import type { ItemSystem } from './ItemSystem'
 import type { LootTableRegistry } from './LootTable'
 import type { GameFlags } from './GameFlags'
@@ -76,7 +76,7 @@ export class SpawnSystem {
   private difficulty = 'normal'
 
   private worldGroup: THREE.Group
-  private pickupMeshes: Map<string, THREE.Mesh> = new Map()
+  private pickupMeshes: Map<string, THREE.Object3D> = new Map()
 
   private visualizerGroup: THREE.Group | null = null
   private heatmapGroup: THREE.Group | null = null
@@ -203,13 +203,16 @@ export class SpawnSystem {
     const previewItemId = table?.entries[0]?.item_id
     const previewDef = previewItemId ? this.itemSystem.getDefinition(previewItemId) : undefined
 
-    const geometry = createItemGeometry(previewDef?.shape ?? 'cube')
     const material = new THREE.MeshStandardMaterial({
       color: previewDef?.color ?? 0xffd866,
       emissive: previewDef?.color ?? 0xffd866,
       emissiveIntensity: 0.3,
     })
-    const mesh = new THREE.Mesh(geometry, material)
+    // GLB from public/models/items (primitive until it loads, or if missing)
+    const mesh = createItemObject(
+      { shape: previewDef?.shape ?? 'cube', model: previewDef?.model },
+      { primitiveMaterial: material, emissiveBoost: 0.25 },
+    )
     mesh.scale.setScalar(0.4)
     mesh.position.set(def.position[0], def.position[1] + 0.6, def.position[2])
     mesh.userData.spawnId = def.spawn_id
@@ -222,10 +225,7 @@ export class SpawnSystem {
   private despawnMesh(spawnId: string): void {
     const mesh = this.pickupMeshes.get(spawnId)
     if (!mesh) return
-    this.worldGroup.remove(mesh)
-    mesh.geometry.dispose()
-    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-    for (const m of materials) m.dispose()
+    disposeItemObject(mesh)
     this.pickupMeshes.delete(spawnId)
   }
 

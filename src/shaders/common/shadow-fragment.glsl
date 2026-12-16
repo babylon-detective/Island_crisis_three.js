@@ -60,25 +60,42 @@ float icShadow(sampler2D map, vec4 shadowCoord, vec2 mapSize, float bias) {
   return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
 }
 
-// Calculate shadows from all light sources.
-// Reads directly from the varyings declared by the including shader.
-// Caller must declare the vDirectionalShadowCoord / vSpotLightShadowCoord
-// varyings with proper #if guards BEFORE #including this file.
-float calculateShadows() {
-  float shadow = 1.0; // Default: no shadow (full light)
+// 0 = sun shadows apply, 1 = ignored (sun below the horizon). Shared through
+// SCENE_LIGHT_UNIFORMS and written by main.ts updateShadowFollow. The sun shadow
+// map is frozen at night (autoUpdate off), so without this gate the last
+// daylight shadows would stay painted on the ground under the night spotlight.
+// Materials that don't bind it read 0 = shadows on.
+uniform float uSunShadowOff;
 
+// Sun (directional) shadow only; 1.0 = lit.
+float calculateSunShadow() {
+  float s = 1.0;
   #ifdef USE_SHADOWMAP
     #if NUM_DIR_LIGHT_SHADOWS > 0
-      shadow = icShadow(directionalShadowMap[0], vDirectionalShadowCoord[0],
+      s = icShadow(directionalShadowMap[0], vDirectionalShadowCoord[0],
         directionalLightShadows[0].shadowMapSize, directionalLightShadows[0].shadowBias - 0.0005);
-    #endif
-    #if NUM_SPOT_LIGHT_SHADOWS > 0
-      float spotShadow = icShadow(spotShadowMap[0], vSpotLightShadowCoord[0],
-        spotLightShadows[0].shadowMapSize, spotLightShadows[0].shadowBias - 0.0005);
-      shadow = min(shadow, spotShadow);
+      s = mix(s, 1.0, clamp(uSunShadowOff, 0.0, 1.0));
     #endif
   #endif
-
-  return shadow;
+  return s;
 }
 
+// Player spotlight shadow only; 1.0 = lit.
+float calculateSpotShadow() {
+  float s = 1.0;
+  #ifdef USE_SHADOWMAP
+    #if NUM_SPOT_LIGHT_SHADOWS > 0
+      s = icShadow(spotShadowMap[0], vSpotLightShadowCoord[0],
+        spotLightShadows[0].shadowMapSize, spotLightShadows[0].shadowBias - 0.0005);
+    #endif
+  #endif
+  return s;
+}
+
+// Combined shadow (sun and spotlight). Reads the varyings declared by the
+// including shader (vDirectionalShadowCoord / vSpotLightShadowCoord, #if-guarded,
+// BEFORE this file is included). Each light should be shadowed only by its own
+// map: applyLighting() does that; this min() is for single-light callers.
+float calculateShadows() {
+  return min(calculateSunShadow(), calculateSpotShadow());
+}

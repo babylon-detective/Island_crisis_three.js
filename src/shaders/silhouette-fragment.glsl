@@ -3,7 +3,8 @@
 // ~10 instructions total. Retro/toon aesthetic for distant objects.
 //
 // Features:
-//   • Flat base colour (no lighting calculation)
+//   • Flat base colour lit only by the shared sky / ground ambient (dark at night)
+//   • Aerial perspective: desaturated, values flattened toward the neutral haze grey
 //   • Fresnel outline for silhouette definition
 //   • Bayer 4×4 dithered alpha dissolve near visibility boundary
 //   • Matches the retro post-process dithering aesthetic
@@ -14,6 +15,13 @@ uniform vec3  uOutlineColor;       // dark edge colour           default (0.08, 
 uniform float uOutlineWidth;       // Fresnel outline threshold  default 0.4
 uniform float uDitherFade;         // 0.0 = fully visible, 1.0 = fully dissolved
 uniform float uAmbientBoost;       // slight brightness lift     default 0.05
+
+// Shared scene lighting (SCENE_LIGHT_UNIFORMS)
+uniform vec3  uSkyAmbient;
+uniform vec3  uGroundAmbient;
+uniform vec3  uAerialColor;
+uniform vec4  uAerialParams;       // z = saturation kept, w = strength
+uniform float uAerialHaze;
 
 varying vec3 vNormal;
 varying vec3 vViewDir;
@@ -41,8 +49,17 @@ void main() {
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vViewDir);
 
-  // ---- Flat colour with slight lift ----
-  vec3 color = uSilhouetteColor + uAmbientBoost;
+  // ---- Flat colour lit by the hemisphere ambient (follows day / night) ----
+  vec3 upView = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+  vec3 hemi = mix(uGroundAmbient, uSkyAmbient, dot(N, upView) * 0.5 + 0.5);
+  vec3 color = uSilhouetteColor * (hemi * 2.2 + uAmbientBoost);
+
+  // ---- Aerial perspective: far tier = fully into the grey falloff ----
+  float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  vec3 grey = mix(vec3(lum), color, uAerialParams.z);
+  float flatLum = mix(lum, dot(uAerialColor, vec3(0.2126, 0.7152, 0.0722)), 0.5);
+  color = mix(color, grey * (flatLum / max(lum, 1e-4)), uAerialParams.w);
+  color = mix(color, uAerialColor, uAerialHaze);
 
   // ---- Fresnel outline (silhouette edge) ----
   float edge    = 1.0 - max(dot(N, V), 0.0);

@@ -103,12 +103,16 @@ void main() {
   // ==== RIM / BACK LIGHT (character-space) ====
   float rim = 1.0 - max(dot(N, V), 0.0);       // 0 = facing camera, 1 = silhouette
   rim = pow(rim, uRimPower);
-  litColor += uRimColor * rim * uRimStrength;
+  // Dims with the dominant light so characters don't glow white at night
+  litColor += uRimColor * rim * uRimStrength * clamp(uLightIntensity, 0.3, 1.0);
 
   // ==== OUTLINE (dark Fresnel edge, painted over rim) ====
   float edge    = 1.0 - max(dot(N, V), 0.0);
   float outline = smoothstep(1.0 - uOutlineWidth, 1.0, edge);
   litColor      = mix(litColor, uOutlineColor, outline);
+
+  // ==== AERIAL PERSPECTIVE (distance → neutral grey, lighting-fragment.glsl) ====
+  litColor = applyAerial(litColor, vWorldPosition);
 
   gl_FragColor = vec4(litColor, 1.0);
 }
