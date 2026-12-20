@@ -270,6 +270,11 @@ using `scripts/blender/characters/rerig_to_ual_skeleton.py` to use the actual UA
 `UAL1_Standard.glb`. This ensures 65/65 bone names match exactly, eliminating
 the need for runtime bone remapping.
 
+The body is 11 separate meshes, so neighbouring parts need matching weights or the
+seams open. `fix_weights.py` solves the weights once for the whole body and
+writes them to every part. The GLB holds 47 clips, including the held poses
+`Ginga_01` and `Rasteira_01` (not wired into the game's animation sets yet).
+
 ### Player Configuration
 
 | Property | Default | Unit |
@@ -855,6 +860,17 @@ Completely replaces the Rigify armature with the UAL skeleton from
 
 **Config variables:** `UAL_GLB_PATH` (path to `UAL1_Standard.glb`),
 `BONES_ALREADY_RENAMED` (set `True` if rename script was already run).
+
+### Weights, poses and export
+
+Run on the open character file with `python3 scripts/blender/run.py <script>`, in
+this order. None of them saves the `.blend`.
+
+| Script (`scripts/blender/characters/`) | Does |
+|---|---|
+| `fix_weights.py` | Rebuilds the skin weights: one smooth, symmetric solve for the body, a rigid head, painted hands and feet kept, at most 4 bones per vertex. Overwrites hand-painted body weights. |
+| `retarget_rigify_poses.py` | Converts `Ginga_01` / `Rasteira_01` from the old Rigify controls to the UAL skeleton. The originals stay as `<name>_rigify`. |
+| `export_character.py` | Writes the `.glb` beside the `.blend`, leaving out `*_rigify` actions. |
 
 ### Diagnostic Utilities
 

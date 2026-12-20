@@ -12,6 +12,9 @@ scripts/blender/
   characters/
     rerig_to_ual_skeleton.py     # category-wide: any character .blend
     rename_rigify_to_ual.py
+    fix_weights.py               # rebuild skin weights (Ideal_Low_Poly_Male_01)
+    retarget_rigify_poses.py     # old Rigify-control poses → UAL skeleton
+    export_character.py          # write the .glb beside the .blend
   animations/
   items/build_items.py           # category-wide: every public/models/items/*.glb
 ```
