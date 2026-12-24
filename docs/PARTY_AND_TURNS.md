@@ -100,6 +100,36 @@ right stick.
 **Details:** HP / EP bars, ATK / DEF / SPD, role, battle abilities and the
 field kit, each with its EP cost and a one-line summary.
 
+**Wide Deep Menu** (laptop / monitor): the card's small turntable is hidden and
+the menu's centre stage shows the member instead (`MenuCard.stageSubject`). It
+shows the viewed member while the PARTY card is focused, otherwise the leader.
+
+## Party skits ("where to next?")
+
+Gamepad `Select`, keyboard `T` or the `💬` chip (left of the moon icon) plays a
+short party conversation about the next objective. The same control skips it.
+It works only in the free field.
+
+- **Content:** `src/config/party-skits.json`. The **first** skit whose `when`
+  matches plays. Conditions (all must hold):
+  - `recruited` / `notRecruited` / `following` (ally ids);
+  - `trialDone` / `trialNotDone` (a trial is done when its `trial-<ally>-orb` is taken);
+  - `quest` (exact stage) / `questAtLeast`;
+  - `flag` / `notFlag` (GameFlags).
+- **Speakers:** each line's `speaker` is `player` or an ally id. Lines from
+  allies who are not travelling with you (or are more than 22 m away) are
+  dropped, so the same skit works with any party. Tokens: `{kills}`, `{need}`,
+  `{leader}`.
+- **Playback:** `PartySkits` builds a chained dialogue tree and runs it with
+  `DialogueManager.startSkit`. The world freezes like any dialogue, allies stop
+  and face the player, the player faces them, and the dialogue camera (with
+  occlusion) moves to each speaker. Unlike regular dialogue, the player stays
+  visible.
+- **Heard skits** set the GameFlag `skit:<id>`. The chip shows a dot while the
+  skit that would play is unheard.
+- **Console:** `skitNow()` names the skit that would play now.
+- The lines in the file are **drafts**; rewrite them freely.
+
 ## Turn flow
 
 ```
@@ -192,6 +222,7 @@ You edit them in the Deep Menu **MACRO** card:
 | Leader-aware field casting | `AbilitySystem.setFieldLeader` / `setFieldExclusives` |
 | PARTY card + turntable | `party/PartyMenuCard.ts`, `party/PartyTurntable.ts` |
 | Party trials | `src/config/party-trials.json`, `main.ts spawnPartyTrials` |
+| Party skits | `src/config/party-skits.json`, `party/PartySkits.ts`, `DialogueManager.startSkit` |
 
 **Console:** `party()`, `recruit('ember' | 'vesper' | 'sol')`, `partyReset()`,
 `partyHeal()`, `gold(n)` and `lead('ember' | 'vesper' | 'sol' | 'player')`.

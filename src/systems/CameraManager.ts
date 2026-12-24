@@ -181,6 +181,8 @@ export class CameraManager {
   private dialogueSubjects: THREE.Vector3[] = []
   private dialogueExclude: string[] = []
   private dialogueRecheckTimer = 0
+  /** Scripted scenes (party skits) keep the player visible: they speak too. */
+  private dialogueShowPlayer = false
   private lastDialogueSolution: ShotSolution | null = null
 
   /** Tunable dialogue camera parameters (exposed via Debug GUI). */
@@ -1079,7 +1081,8 @@ export class CameraManager {
   // DIALOGUE CAMERA
   // ============================================================================
 
-  public enterDialogueMode(npcPosition: THREE.Vector3, npcRotation: number, npcId?: string): void {
+  public enterDialogueMode(npcPosition: THREE.Vector3, npcRotation: number, npcId?: string, opts: { showPlayer?: boolean } = {}): void {
+    this.dialogueShowPlayer = opts.showPlayer ?? false
     this.priorMode =
       this.currentMode === 'dialogue' || this.currentMode === 'battle'
         ? this.gameplayMode
@@ -1101,7 +1104,7 @@ export class CameraManager {
     this.fadeTransition(
       0.3,
       () => {
-        this.setPlayerMeshRenderSuppressed('dialogue', true)
+        this.setPlayerMeshRenderSuppressed('dialogue', !this.dialogueShowPlayer)
         // Solve at the cut (actors may have moved during the fade-out)
         const solved = this.solveDialogueShot(npcFeet, npcId, fov)
         this.dialogueCamera.fov = solved.fov
@@ -1129,6 +1132,7 @@ export class CameraManager {
       0.3,
       () => {
         this.setPlayerMeshRenderSuppressed('dialogue', false)
+        this.dialogueShowPlayer = false
         this.occlusion.clearHidden()
         this.dialogueSubjects = []
         this.lastDialogueSolution = null
@@ -1207,8 +1211,11 @@ export class CameraManager {
     const chest = this.dialogueTargetLookAt.clone()
     const head = new THREE.Vector3(npcFeet.x, npcFeet.y + Math.max(bodyCenter + 0.6, 1.5), npcFeet.z)
     this.dialogueSubjects = [chest, head]
-    // The player is hidden in dialogue; the speaker is the subject.
-    this.dialogueExclude = npcId ? [npcId, 'player'] : ['player']
+    // The speaker is the subject. The player is hidden in regular dialogue (never
+    // a blocker then); in a party skit the player is visible and can block.
+    this.dialogueExclude = this.dialogueShowPlayer
+      ? [npcId ?? 'player']
+      : (npcId ? [npcId, 'player'] : ['player'])
     const solution = this.occlusion.solve({
       pose: { pos: this.dialogueTargetPos.clone(), lookAt: this.dialogueTargetLookAt.clone(), fov },
       subjects: this.dialogueSubjects,
@@ -1476,6 +1483,11 @@ export class CameraManager {
 
   public isInDialogueMode(): boolean {
     return this.currentMode === 'dialogue'
+  }
+
+  /** True when no level collision geometry lies between the two points (battle staging probes). */
+  public isLevelLineClear(from: THREE.Vector3, to: THREE.Vector3): boolean {
+    return this.occlusion.isLevelClear(to, [from])
   }
 
   public isInBattleMode(): boolean {

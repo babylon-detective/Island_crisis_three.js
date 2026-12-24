@@ -1,0 +1,98 @@
+{
+  "_doc": "Party skits: 'where to next?' conversations (docs/PARTY_AND_TURNS.md > Party skits). Gamepad Select, keyboard T or the chat chip plays the FIRST skit whose 'when' matches the game state; the same control skips it. Conditions (all optional, all must hold): recruited / notRecruited / following (ally ids), trialDone / trialNotDone (ally ids; done = the trial's orb is taken), quest (exact stage) / questAtLeast (minimum stage), flag / notFlag (GameFlags). Line speakers: 'player' or an ally id; lines from allies who are not travelling with you are dropped. Tokens: {kills} {need} {leader}. DRAFT lines: rewrite freely.",
+  "skits": [
+    {
+      "id": "sol-report",
+      "when": { "questAtLeast": { "sol_task": 2 }, "notRecruited": ["sol"] },
+      "lines": [
+        { "speaker": "player", "text": "That's {need} red watchers. Sol said to come back when it was done." },
+        { "speaker": "ember", "text": "Then let's go collect. Fast feet would help with the next fight." },
+        { "speaker": "vesper", "text": "Back to where we found Sol, then. Try not to pick another fight on the way." }
+      ]
+    },
+    {
+      "id": "sol-hunt",
+      "when": { "quest": { "sol_task": 1 } },
+      "lines": [
+        { "speaker": "player", "text": "{kills} of {need} red watchers so far. Sol wants them driven off." },
+        { "speaker": "ember", "text": "Red ones don't wait to be asked. Get close and they'll come to us." },
+        { "speaker": "vesper", "text": "I'll keep you standing. Just don't take them all at once." }
+      ]
+    },
+    {
+      "id": "trial-ember",
+      "when": { "following": ["ember"], "trialNotDone": ["ember"] },
+      "lines": [
+        { "speaker": "ember", "text": "There's a sealed cache out here. A cracked wall, a boulder in the way. My kind of puzzle." },
+        { "speaker": "player", "text": "Something only you can break?" },
+        { "speaker": "ember", "text": "Put me in the lead when we find it. I'll do the rest." }
+      ]
+    },
+    {
+      "id": "trial-vesper",
+      "when": { "following": ["vesper"], "trialNotDone": ["vesper"] },
+      "lines": [
+        { "speaker": "vesper", "text": "I can feel a hidden grove nearby. Fire guards it, and something waiting to grow." },
+        { "speaker": "player", "text": "And you know how to get through?" },
+        { "speaker": "vesper", "text": "Let me lead when we get there. Fire and roots both listen to me." }
+      ]
+    },
+    {
+      "id": "trial-sol",
+      "when": { "following": ["sol"], "trialNotDone": ["sol"] },
+      "lines": [
+        { "speaker": "sol", "text": "There's a far switch behind a gate. Too far for slow feet." },
+        { "speaker": "player", "text": "But not for yours." },
+        { "speaker": "sol", "text": "Put me up front when we reach it. Keep up." }
+      ]
+    },
+    {
+      "id": "recruit-vesper",
+      "when": { "recruited": ["ember"], "notRecruited": ["vesper"] },
+      "lines": [
+        { "speaker": "ember", "text": "I hit hard, but I don't patch anyone up. We need a healer." },
+        { "speaker": "player", "text": "There's a healer called Vesper on the island. Vesper asks 30 gold to travel with us." },
+        { "speaker": "ember", "text": "Then we fight for coin. Enemies drop it, and the island hides more." }
+      ]
+    },
+    {
+      "id": "recruit-ember",
+      "when": { "recruited": ["vesper"], "notRecruited": ["ember"] },
+      "lines": [
+        { "speaker": "vesper", "text": "I can keep you alive, but I can't win fights for you." },
+        { "speaker": "player", "text": "There's a fighter, Ember, who wants an Iron Sword, or three Wood Planks for a club." },
+        { "speaker": "vesper", "text": "Then find Ember a weapon. I'd rather heal you less often." }
+      ]
+    },
+    {
+      "id": "recruit-sol",
+      "when": { "notRecruited": ["sol"], "quest": { "sol_task": 0 }, "recruited": ["ember", "vesper"] },
+      "lines": [
+        { "speaker": "vesper", "text": "We're slow. Anything fast would run rings around us." },
+        { "speaker": "ember", "text": "There's a runner, Sol. Doesn't follow just anyone." },
+        { "speaker": "player", "text": "Then let's find Sol and ask what it takes." }
+      ]
+    },
+    {
+      "id": "solo-start",
+      "when": { "notRecruited": ["ember", "vesper", "sol"] },
+      "lines": [
+        { "speaker": "player", "text": "Alone on this island. I won't get far like this." },
+        { "speaker": "player", "text": "A fighter named Ember wants a real weapon: an Iron Sword, or three Wood Planks." },
+        { "speaker": "player", "text": "A healer, Vesper, works for 30 gold. And a runner, Sol, wants a job done first." },
+        { "speaker": "player", "text": "And the white Keeper remembers the journey. I should record it there." }
+      ]
+    },
+    {
+      "id": "onward",
+      "when": {},
+      "lines": [
+        { "speaker": "player", "text": "Where to next?" },
+        { "speaker": "ember", "text": "Wherever the next fight is." },
+        { "speaker": "vesper", "text": "Wherever the Keeper is, first. Record the journey before you lose it." },
+        { "speaker": "sol", "text": "Anywhere. Just keep up." },
+        { "speaker": "player", "text": "Then we keep moving. {leader} leads." }
+      ]
+    }
+  ]
+}

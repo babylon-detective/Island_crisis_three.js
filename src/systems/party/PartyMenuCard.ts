@@ -119,7 +119,7 @@ export function createPartyMenuCard(deps: PartyCardDeps): MenuCard {
     return `<div data-party-card style="display:flex;flex-direction:column;gap:8px;">` +
       `<div style="display:flex;flex-wrap:wrap;gap:6px;">${chips}</div>` +
       `<div style="display:flex;gap:10px;align-items:stretch;">` +
-        `<div style="position:relative;flex:0 0 auto;width:min(150px,38vw);height:200px;border-radius:10px;` +
+        `<div data-turntable-box style="position:relative;flex:0 0 auto;width:min(150px,38vw);height:200px;border-radius:10px;` +
           `background:radial-gradient(ellipse at 50% 80%, ${color}33, rgba(0,0,0,0.25) 70%);border:1px solid rgba(255,255,255,0.1);">` +
           `<canvas data-turntable style="width:100%;height:100%;display:block;border-radius:10px;cursor:grab;"></canvas>` +
           (status ? `<span style="position:absolute;top:6px;left:6px;font-size:9px;letter-spacing:1px;padding:2px 6px;border-radius:8px;background:${down ? '#a33' : '#222c'};color:#fff;">${status}</span>` : '') +
@@ -171,7 +171,13 @@ export function createPartyMenuCard(deps: PartyCardDeps): MenuCard {
   const mount = (cardEl: HTMLDivElement) => {
     el = cardEl
     const canvas = cardEl.querySelector<HTMLCanvasElement>('[data-turntable]')
-    if (canvas) {
+    // Wide Deep Menu: the centre stage shows the viewed member instead
+    const wide = !!cardEl.closest('[data-menu-wide]')
+    if (wide) {
+      turntable?.dispose()
+      turntable = null
+      cardEl.querySelector<HTMLElement>('[data-turntable-box]')?.style.setProperty('display', 'none')
+    } else if (canvas) {
       turntable?.dispose()
       turntable = new PartyTurntable(canvas, source, lookOf(viewed), memberColor(viewed))
     }
@@ -197,6 +203,11 @@ export function createPartyMenuCard(deps: PartyCardDeps): MenuCard {
     onConfirm: () => {
       activate(cursor)
       return true
+    },
+    // Wide Deep Menu stage: the member viewed here while this card is focused, else the leader
+    stageSubject: focused => {
+      const m: MemberId = focused && members().includes(viewed) ? viewed : deps.roster.getLeader()
+      return { key: m, look: lookOf(m), color: memberColor(m) }
     },
   }
 }

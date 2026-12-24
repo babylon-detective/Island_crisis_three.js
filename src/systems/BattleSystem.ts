@@ -26,6 +26,7 @@ import type { AbilityCastPresenter } from './vfx/AbilityCastPresenter'
 import type { VFXSystem, VFXHandle } from './vfx/VFXSystem'
 import { isPhysicalAbility } from './vfx/AbilityVFXTable'
 import { rumble } from './Haptics'
+import { FONTS } from './Fonts'
 
 type ActiveInputMode = 'touch' | 'gamepad' | 'keyboard' | 'mouse'
 
@@ -75,6 +76,33 @@ const AUTO_MENU_LABEL: Record<AutoMenuItem, string> = {
 const REVIVE_ITEM = 'phoenix_down'
 /** PlayerController positions are the capsule centre; NPC positions are the feet. */
 const PLAYER_HALF_HEIGHT = 0.9
+
+/** Battle re-staging (stageClusterBattlePositions): clear-ground search tuning. */
+const STAGING = {
+  /** Highest ground step from the fight's floor a slot may stand on (m). */
+  maxStep: 0.8,
+  /** Ground probes start this far above the floor (m). */
+  probeUp: 1.5,
+  /** Line-of-sight probes run at this height above the ground (m). */
+  eyeHeight: 1.2,
+  /** Free distance the battle shots need around the fighters (m). */
+  cameraRoom: 4.5,
+  /** Layout-centre shifts tried, in 8 directions each (m). */
+  shifts: [2.5, 5],
+  /** Axis turns tried (degrees), smallest first. */
+  turns: [0, 30, -30, 60, -60, 90, -90, 135, -135, 180],
+  shiftCost: 0.15,
+  turnCost: 0.1,
+} as const
+
+interface StagingLayout {
+  mid: THREE.Vector3
+  axis: THREE.Vector3
+  right: THREE.Vector3
+  player: THREE.Vector3
+  allies: THREE.Vector3[]
+  enemies: THREE.Vector3[]
+}
 const ELEMENT_RING_COLORS: Record<Element, number> = {
   earth: 0xd9a85b, water: 0x6fc8ff, fire: 0xff7a3d, wind: 0xb9f27a, neutral: 0xeeeeff,
 }
@@ -160,6 +188,9 @@ export class BattleSystem {
   private partyPanel: HTMLDivElement | null = null
   /** Ground height sampler (staging allies on uneven ground). */
   private groundAt: ((x: number, z: number, probeY: number) => number) | null = null
+  private waterAt: ((x: number, z: number) => number | null) | null = null
+  private restage = true
+  private stagingReport = 'no battle staged yet'
   /** Fired when an enemy falls (quest counters, e.g. Sol's task). */
   private onEnemyDefeated: ((npcId: string, npcClass: NPCClass) => void) | null = null
 
@@ -330,6 +361,18 @@ export class BattleSystem {
   setGroundSampler(fn: (x: number, z: number, probeY: number) => number): void {
     this.groundAt = fn
   }
+
+  /** Water surface height at (x, z), or null on land (battle staging avoids water). */
+  setWaterSampler(fn: (x: number, z: number) => number | null): void {
+    this.waterAt = fn
+  }
+
+  /** Re-staging: move the fight to clear ground when it starts against a wall (console battleRestage). */
+  get restageEnabled(): boolean { return this.restage }
+  set restageEnabled(on: boolean) { this.restage = on }
+
+  /** Last staging decision, for the console. */
+  getStagingReport(): string { return this.stagingReport }
 
   setEnemyDefeatedListener(fn: (npcId: string, npcClass: NPCClass) => void): void {
     this.onEnemyDefeated = fn
@@ -2533,7 +2576,7 @@ export class BattleSystem {
     const titleElement = title.firstElementChild as HTMLDivElement
     titleElement.style.cssText =
       'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;' +
-      'color:#fff8dc;font-family:cursive;font-size:clamp(64px,16vw,220px);font-weight:bold;font-style:italic;' +
+      `color:#fff8dc;font-family:${FONTS.script};font-size:clamp(86px,21vw,300px);font-weight:bold;` +
       'letter-spacing:0;text-shadow:0 0 24px rgba(255,211,106,0.7),0 4px 18px rgba(0,0,0,0.9);'
     title.style.opacity = '1'
 
@@ -2583,7 +2626,7 @@ export class BattleSystem {
     const endExperience = startExperience + earnedExperience
     this.victoryOverlay.innerHTML =
       '<div data-victory-stats>' +
-        `<div style="color:#fff8dc;font-family:cursive;font-size:clamp(38px,8vw,96px);font-weight:bold;font-style:italic;">Victory!</div>` +
+        `<div style="color:#fff8dc;font-family:${FONTS.script};font-size:clamp(52px,11vw,130px);font-weight:bold;line-height:1;">Victory!</div>` +
         `<div style="margin-top:18px;color:#ffd866;font-size:clamp(16px,3vw,28px);letter-spacing:2px;">+${earnedExperience} EXP${this.lastGoldEarned ? `  ·  +${this.lastGoldEarned} 🪙` : ''}</div>` +
         (this.partyIds.length > 1 ? `<div style="margin-top:6px;color:#d8d2c0;font-size:clamp(12px,2vw,16px);letter-spacing:1px;">${this.partyIds.map(id => id === 'player' ? 'You' : this.nameOf(id)).join(' · ')}</div>` : '') +
         '<div data-victory-exp style="margin-top:10px;color:#eefcff;font-size:clamp(26px,5vw,52px);font-weight:bold;font-variant-numeric:tabular-nums;"></div>' +
@@ -2702,6 +2745,12 @@ export class BattleSystem {
   /**
    * Party on one side, enemies on the other, battleStandingDistance apart.
    * The Player takes the centre slot; allies fan out alternately right / left.
+   *
+   * Re-staging: the natural layout (along the player → enemy line) is scored
+   * for clear ground (see scoreLayout). When it starts against a wall, on a
+   * slope or at the water's edge, nearby turns and shifts of the whole layout
+   * are tried and the cleanest one is used. The player returns to where the
+   * fight began afterwards, so moving the fight never strands anyone.
    */
   private stageClusterBattlePositions(): void {
     if (!this.playerController || this.stagedPlayerStartPosition) return
@@ -2718,9 +2767,27 @@ export class BattleSystem {
     const midpoint = currentPlayerPos.clone().lerp(primaryNpc.position, 0.5)
     midpoint.y = currentPlayerPos.y
 
-    const halfDist = this.battleStandingDistance / 2
-    const playerBattlePos = midpoint.clone().addScaledVector(toNpc, -halfDist)
-    playerBattlePos.y = currentPlayerPos.y
+    const feetY = currentPlayerPos.y - PLAYER_HALF_HEIGHT
+    let layout = this.layoutSlots(midpoint, toNpc)
+    let ground = false
+    const t0 = performance.now()
+    const natural = this.restage && this.groundAt ? this.scoreLayout(layout, feetY, Infinity) : 0
+    let report = `natural layout clear (score ${natural.toFixed(1)})`
+    if (natural > 0) {
+      const best = this.findClearLayout(midpoint, toNpc, feetY, natural)
+      if (best) {
+        layout = best.layout
+        ground = true
+        report = `re-staged: turned ${best.turnDeg}°, shifted ${best.shift.toFixed(1)} m, score ${natural.toFixed(1)} → ${best.score.toFixed(1)}`
+      } else {
+        report = `natural layout kept (score ${natural.toFixed(1)}, nothing clearer nearby)`
+      }
+    }
+    this.stagingReport = `${report} · ${(performance.now() - t0).toFixed(1)} ms`
+    const axis = layout.axis
+
+    const playerBattlePos = layout.player.clone()
+    playerBattlePos.y = ground ? (this.groundY(layout.player, feetY) ?? feetY) + PLAYER_HALF_HEIGHT : currentPlayerPos.y
 
     this.stagedPlayerStartPosition = currentPlayerPos.clone()
     this.battlePlayerPos = playerBattlePos.clone()
@@ -2728,42 +2795,31 @@ export class BattleSystem {
     this.partyPositions.clear()
     this.partyPositions.set('player', playerBattlePos.clone())
 
-    const right = new THREE.Vector3(-toNpc.z, 0, toNpc.x)
-
     // Allies: +1, −1, +2 … party spacing from the player.
     const allies = this.partyIds.filter(id => id !== 'player')
     allies.forEach((id, i) => {
       const npc = this.npcSystem.getNPC(this.animIdOf(id))
       if (!npc) return
-      const k = Math.floor(i / 2) + 1
-      const offset = (i % 2 === 0 ? 1 : -1) * k * this.partySpacing
-      const pos = playerBattlePos.clone().addScaledVector(right, offset).addScaledVector(toNpc, -0.6 * k)
-      const feetGuess = currentPlayerPos.y - PLAYER_HALF_HEIGHT
-      const g = this.groundAt?.(pos.x, pos.z, currentPlayerPos.y + 1) ?? -Infinity
-      pos.y = g > -Infinity && Math.abs(g - feetGuess) < 3 ? g : feetGuess
+      const pos = layout.allies[i].clone()
+      const floorY = ground ? playerBattlePos.y - PLAYER_HALF_HEIGHT : feetY
+      const g = this.groundAt?.(pos.x, pos.z, floorY + 1 + PLAYER_HALF_HEIGHT) ?? -Infinity
+      pos.y = g > -Infinity && Math.abs(g - floorY) < 3 ? g : floorY
       npc.position.copy(pos)
       npc.model.position.copy(pos)
       npc.velocity.set(0, 0, 0)
       npc.animParams.speed = 0
-      npc.rotation = Math.atan2(toNpc.x, toNpc.z)
+      npc.rotation = Math.atan2(axis.x, axis.z)
       this.partyPositions.set(id, pos.clone())
       if (this.hpOf(id) <= 0) this.anim(id, 'death', 0.01)
       else this.anim(id, 'idle', 0.2)
     })
 
-    // Arrange cluster NPCs in a line perpendicular to the party→enemy axis
-    const centerIndex = (this.clusterNpcIds.length - 1) / 2
-
+    // Cluster NPCs in a line perpendicular to the party→enemy axis
     for (let i = 0; i < this.clusterNpcIds.length; i++) {
       const npc = this.npcSystem.getNPC(this.clusterNpcIds[i])
       if (!npc) continue
-
-      const offset = (i - centerIndex) * this.clusterSpacing
-      const enemyPos = midpoint.clone()
-        .addScaledVector(toNpc, halfDist)
-        .addScaledVector(right, offset)
-      enemyPos.y = npc.position.y
-
+      const enemyPos = layout.enemies[i].clone()
+      enemyPos.y = ground ? (this.groundY(enemyPos, feetY) ?? npc.position.y) : npc.position.y
       npc.position.copy(enemyPos)
       npc.model.position.copy(enemyPos)
       this.clusterPositions.set(this.clusterNpcIds[i], enemyPos.clone())
@@ -2775,8 +2831,116 @@ export class BattleSystem {
 
     console.log(
       `⚔️ Staging: party ${this.partyIds.length}, enemies ${this.clusterNpcIds.length}, ${this.battleStandingDistance}u apart; ` +
-      `player at (${playerBattlePos.x.toFixed(2)}, ${playerBattlePos.y.toFixed(2)}, ${playerBattlePos.z.toFixed(2)})`
+      `player at (${playerBattlePos.x.toFixed(2)}, ${playerBattlePos.y.toFixed(2)}, ${playerBattlePos.z.toFixed(2)}) · ${this.stagingReport}`
     )
+  }
+
+  /** Slot positions (XZ; y = midpoint y) for a layout centred on `mid`, party facing along `axis`. */
+  private layoutSlots(mid: THREE.Vector3, axis: THREE.Vector3): StagingLayout {
+    const halfDist = this.battleStandingDistance / 2
+    const right = new THREE.Vector3(-axis.z, 0, axis.x)
+    const player = mid.clone().addScaledVector(axis, -halfDist)
+    const allyCount = this.partyIds.filter(id => id !== 'player').length
+    const allies: THREE.Vector3[] = []
+    for (let i = 0; i < allyCount; i++) {
+      const k = Math.floor(i / 2) + 1
+      const offset = (i % 2 === 0 ? 1 : -1) * k * this.partySpacing
+      allies.push(player.clone().addScaledVector(right, offset).addScaledVector(axis, -0.6 * k))
+    }
+    const centerIndex = (this.clusterNpcIds.length - 1) / 2
+    const enemies = this.clusterNpcIds.map((_, i) =>
+      mid.clone().addScaledVector(axis, halfDist).addScaledVector(right, (i - centerIndex) * this.clusterSpacing))
+    return { mid: mid.clone(), axis: axis.clone(), right, player, allies, enemies }
+  }
+
+  /** Dry ground height under `p` near the fight's floor level, or null (none, a cliff, or water). */
+  private groundY(p: THREE.Vector3, feetY: number): number | null {
+    const g = this.groundAt?.(p.x, p.z, feetY + STAGING.probeUp) ?? -Infinity
+    if (!(g > -Infinity) || Math.abs(g - feetY) > STAGING.maxStep) return null
+    const w = this.waterAt?.(p.x, p.z)
+    if (w != null && g < w + 0.25) return null
+    return g
+  }
+
+  /**
+   * Badness of a layout (0 = clear). Each standing slot needs dry, level ground
+   * near the fight's floor (3 per bad slot) and an unblocked line to the centre
+   * (2: no wall splitting the fight). Camera room counts 1 per blocked probe:
+   * the over-shoulder spots behind each side and the flanks of the centre,
+   * where the battle shots place the camera. Stops counting past `limit`.
+   */
+  private scoreLayout(l: StagingLayout, feetY: number, limit: number): number {
+    const slots = [l.player, ...l.allies, ...l.enemies]
+    let bad = 0
+    const floor = (p: THREE.Vector3) => this.groundY(p, feetY)
+    for (const p of slots) if (floor(p) === null) bad += 3
+    if (bad >= limit || !this.cameraManager) return bad
+
+    const eye = (p: THREE.Vector3, g: number | null) => new THREE.Vector3(p.x, (g ?? feetY) + STAGING.eyeHeight, p.z)
+    const midEye = eye(l.mid, floor(l.mid))
+    for (const p of slots) {
+      if (!this.cameraManager.isLevelLineClear(midEye, eye(p, floor(p)))) bad += 2
+      if (bad >= limit) return bad
+    }
+
+    const r = STAGING.cameraRoom
+    const partyEye = eye(l.player, floor(l.player))
+    const enemyCentre = l.mid.clone().addScaledVector(l.axis, this.battleStandingDistance / 2)
+    const enemyEye = eye(enemyCentre, floor(enemyCentre))
+    const probes: Array<[THREE.Vector3, THREE.Vector3]> = []
+    for (const side of [1, -1]) {
+      // Over the party's shoulder, over the enemy's shoulder, and the side-on wide shot
+      probes.push([partyEye, partyEye.clone().addScaledVector(l.axis, -r * 0.7).addScaledVector(l.right, side * r * 0.7)])
+      probes.push([enemyEye, enemyEye.clone().addScaledVector(l.axis, r * 0.7).addScaledVector(l.right, side * r * 0.7)])
+      probes.push([midEye, midEye.clone().addScaledVector(l.right, side * r * 1.2)])
+    }
+    for (const [from, to] of probes) {
+      to.y += 0.6
+      if (!this.cameraManager.isLevelLineClear(from, to)) bad += 1
+      if (bad >= limit) return bad
+    }
+    return bad
+  }
+
+  /**
+   * Search turns of the battle axis and shifts of the layout centre for a
+   * cleaner layout than the natural one (score `natural`). Small moves win
+   * ties: each metre of shift and each 30° of turn adds a little cost.
+   */
+  private findClearLayout(mid: THREE.Vector3, axis: THREE.Vector3, feetY: number, natural: number):
+    { layout: StagingLayout; score: number; turnDeg: number; shift: number } | null {
+    let best: { layout: StagingLayout; score: number; turnDeg: number; shift: number; cost: number } | null = null
+    const up = new THREE.Vector3(0, 1, 0)
+    const centres: Array<{ c: THREE.Vector3; shift: number }> = [{ c: mid.clone(), shift: 0 }]
+    for (const r of STAGING.shifts) {
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2
+        const c = mid.clone().add(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r))
+        const g = this.groundY(c, feetY)
+        if (g === null) continue
+        // Only to places reachable on foot from the original centre (no wall between)
+        const from = new THREE.Vector3(mid.x, feetY + STAGING.eyeHeight, mid.z)
+        if (this.cameraManager && !this.cameraManager.isLevelLineClear(from, new THREE.Vector3(c.x, g + STAGING.eyeHeight, c.z))) continue
+        centres.push({ c, shift: r })
+      }
+    }
+    for (const { c, shift } of centres) {
+      for (const turnDeg of STAGING.turns) {
+        if (shift === 0 && turnDeg === 0) continue
+        const cost0 = shift * STAGING.shiftCost + (Math.abs(turnDeg) / 30) * STAGING.turnCost
+        const limit = Math.min(natural, best ? best.cost - cost0 : Infinity)
+        if (limit <= 0) continue
+        const ax = axis.clone().applyAxisAngle(up, THREE.MathUtils.degToRad(turnDeg))
+        const layout = this.layoutSlots(c, ax)
+        const score = this.scoreLayout(layout, feetY, limit)
+        if (score >= limit) continue
+        const cost = score + cost0
+        if (!best || cost < best.cost) best = { layout, score, turnDeg, shift, cost }
+        if (score === 0 && shift === 0) break   // clear by turning only: no need to try bigger turns here
+      }
+      if (best && best.score === 0 && best.shift <= shift) break
+    }
+    return best && best.score < natural ? best : null
   }
 
   /** Restore all cluster NPCs to their original (pre-battle) positions. */
@@ -3537,8 +3701,8 @@ export class BattleSystem {
     overlay.style.opacity = '1'
     window.setTimeout(() => {
       overlay.innerHTML =
-        '<div style="font-family:cursive;font-weight:bold;font-style:italic;' +
-          'font-size:clamp(48px,14vw,180px);color:#000;text-align:center;line-height:1;">GAME OVER</div>' +
+        `<div style="font-family:${FONTS.script};font-weight:bold;` +
+          'font-size:clamp(64px,19vw,240px);color:#000;text-align:center;line-height:1;">GAME OVER</div>' +
         '<div style="margin-top:18px;font-size:clamp(14px,2.4vw,22px);color:#000;letter-spacing:2px;">Press to restart</div>'
       overlay.style.cssText += 'display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:auto;cursor:pointer;'
     }, 650)

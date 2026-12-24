@@ -1,6 +1,12 @@
 // @ts-nocheck
 import { GAMEPAD_LOOK, GAMEPAD_MOVE, radialDeadzone, saveGamepadLook, saveGamepadMove } from './GamepadLook'
 import * as THREE from 'three'
+
+/** Menu hold-to-repeat timing (ms): first repeat, starting interval, speed-up per repeat, fastest interval. */
+const NAV_REPEAT_DELAY = 350
+const NAV_REPEAT_START = 120
+const NAV_REPEAT_STEP = 8
+const NAV_REPEAT_MIN = 60
 import { traceInputCommand } from './InputTrace'
 
 // Advanced TypeScript: String literal types for input events
@@ -64,6 +70,8 @@ export interface GamepadPlayerInput {
   /** RB / LB — cycle the field party leader (keyboard O / U). */
   leaderNextPressed?: boolean
   leaderPrevPressed?: boolean
+  /** Select (View / Back) — party skit "where to next?" (keyboard T). */
+  skitPressed?: boolean
   navigateY: number
   navigateX: number
 }
@@ -351,6 +359,7 @@ class GamepadInputHandler extends BaseInputHandler {
     const fightPressed = this.wasButtonPressed('b', gamepad)
     const quickMenuPressed = this.wasButtonPressed('x', gamepad)
     const systemMenuPressed = this.wasButtonPressed('y', gamepad)
+    const skitPressed = this.wasButtonPressed('select', gamepad)
     const leaderNextPressed = this.wasButtonPressed('rb', gamepad)
     const leaderPrevPressed = this.wasButtonPressed('lb', gamepad)
     const menu = this.wasButtonPressed('start', gamepad) // Start button for menu/pause
@@ -391,6 +400,7 @@ class GamepadInputHandler extends BaseInputHandler {
         fightPressed,
         quickMenuPressed,
         systemMenuPressed,
+        skitPressed,
         leaderNextPressed,
         leaderPrevPressed,
         navigateY,
@@ -407,30 +417,66 @@ class GamepadInputHandler extends BaseInputHandler {
     return current && !previous
   }
 
-  private getDiscreteNavigateY(currentState: GamepadState): number {
-    if (this.wasButtonPressed('dpadUp', currentState)) return 1
-    if (this.wasButtonPressed('dpadDown', currentState)) return -1
+  // ── Menu navigation with hold-to-repeat ──────────────────────────────────
+  //
+  // A press always moves once. While menu repeat is on (Quick / Deep Menu open,
+  // set by main each frame), holding the d-pad or stick keeps moving: first
+  // repeat after NAV_REPEAT_DELAY ms, then every NAV_REPEAT_START ms, speeding
+  // up by NAV_REPEAT_STEP per repeat down to NAV_REPEAT_MIN.
 
-    const previousY = -(this.previousState?.axes.leftStickY ?? 0)
-    const currentY = -currentState.axes.leftStickY
+  private navRepeat = false
+  private navHold = {
+    x: { dir: 0, next: 0, count: 0 },
+    y: { dir: 0, next: 0, count: 0 },
+  }
 
-    if (currentY > 0.6 && previousY <= 0.6) return 1
-    if (currentY < -0.6 && previousY >= -0.6) return -1
+  /** Hold-to-repeat for menu navigation (Quick / Deep Menu). Battle and dialogue keep one step per press. */
+  public setMenuNavRepeat(on: boolean): void {
+    this.navRepeat = on
+  }
 
+  /** Direction held on an axis: d-pad, or the stick past 0.6 (released below 0.5). */
+  private heldNav(axis: 'x' | 'y', s: GamepadState): number {
+    const b = s.buttons
+    if (axis === 'x') {
+      if (b.dpadRight) return 1
+      if (b.dpadLeft) return -1
+    } else {
+      if (b.dpadUp) return 1
+      if (b.dpadDown) return -1
+    }
+    const v = axis === 'x' ? s.axes.leftStickX : -s.axes.leftStickY
+    const prev = this.navHold[axis].dir
+    const threshold = prev !== 0 && Math.sign(v) === prev ? 0.5 : 0.6
+    if (v > threshold) return 1
+    if (v < -threshold) return -1
     return 0
   }
 
+  private repeatNav(axis: 'x' | 'y', s: GamepadState): number {
+    const h = this.navHold[axis]
+    const held = this.heldNav(axis, s)
+    const now = performance.now()
+    if (held === 0) { h.dir = 0; return 0 }
+    if (held !== h.dir) {
+      // New press (or reversed direction): one step now
+      h.dir = held
+      h.count = 0
+      h.next = now + NAV_REPEAT_DELAY
+      return held
+    }
+    if (!this.navRepeat || now < h.next) return 0
+    h.count++
+    h.next = now + Math.max(NAV_REPEAT_MIN, NAV_REPEAT_START - NAV_REPEAT_STEP * h.count)
+    return held
+  }
+
+  private getDiscreteNavigateY(currentState: GamepadState): number {
+    return this.repeatNav('y', currentState)
+  }
+
   private getDiscreteNavigateX(currentState: GamepadState): number {
-    if (this.wasButtonPressed('dpadRight', currentState)) return 1
-    if (this.wasButtonPressed('dpadLeft', currentState)) return -1
-
-    const previousX = this.previousState?.axes.leftStickX ?? 0
-    const currentX = currentState.axes.leftStickX
-
-    if (currentX > 0.6 && previousX <= 0.6) return 1
-    if (currentX < -0.6 && previousX >= -0.6) return -1
-
-    return 0
+    return this.repeatNav('x', currentState)
   }
 
   /** Left-stick (movement) inner deadzone — persisted with GamepadMove. */

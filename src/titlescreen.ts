@@ -7,8 +7,12 @@
 
 import './style.css'
 import './titlescreen.css'
+import { preloadFonts } from './systems/Fonts'
 import { TitleScreen } from './systems/TitleScreen'
 import { SoundSystem } from './systems/SoundSystem'
+
+// Bundled fonts load now, not on first use (Victory / Game Over titles)
+preloadFonts()
 
 // Shared audio manager — created here so it outlives the TitleScreen instance.
 const soundSystem = new SoundSystem()

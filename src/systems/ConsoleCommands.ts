@@ -9,6 +9,7 @@ import type { PotionScatterSystem } from './PotionScatterSystem'
 import type { ItemSystem } from './ItemSystem'
 import type { LootTableRegistry } from './LootTable'
 import type { GameFlags } from './GameFlags'
+import type { JumpSpotSystem } from './JumpSpotSystem'
 
 
 // Interface for the main app reference
@@ -53,6 +54,7 @@ export class ConsoleCommands {
   private itemSystemRef: ItemSystem | null = null
   private lootTables: LootTableRegistry | null = null
   private gameFlags: GameFlags | null = null
+  private jumpSpots: JumpSpotSystem | null = null
 
   constructor(app: AppReference) {
     this.app = app
@@ -472,12 +474,41 @@ export class ConsoleCommands {
   }
 
   /** Turn dialogue / battle shot occlusion on or off (no argument: report the state). */
+  public setJumpSpotSystem(system: JumpSpotSystem): void {
+    this.jumpSpots = system
+  }
+
+  /** Print JSON for a jump spot taking off here, landing `distance` m ahead; it is also added live. */
+  public jumpSpotHere(distance = 3): void {
+    if (!this.jumpSpots) { console.warn('⚠️ Jump spots not ready'); return }
+    const def = this.jumpSpots.captureHere(distance)
+    this.jumpSpots.addSpot(def)
+    console.log('🦘 Added live — paste into src/config/jump-spots.json "spots":')
+    console.log(JSON.stringify(def, null, 2))
+  }
+
+  /** Draw every jump spot (take-off ring + arc). */
+  public showJumpSpots(on = true): void {
+    if (!this.jumpSpots) { console.warn('⚠️ Jump spots not ready'); return }
+    this.jumpSpots.setDebugVisible(on)
+    console.log(`🦘 Jump spot overlay ${on ? 'ON' : 'OFF'} (${this.jumpSpots.getSpots().length} spots)`)
+  }
+
   public cameraOcclusion(on?: boolean): boolean {
     const cm = (this.app as any).cameraManager
     if (!cm) { console.warn('⚠️ CameraManager not available'); return false }
     if (typeof on === 'boolean') cm.occlusionEnabled = on
     else console.log(`📷 Shot occlusion is ${cm.occlusionEnabled ? 'ON' : 'OFF'}`)
     return cm.occlusionEnabled
+  }
+
+  /** Battle re-staging (move a fight that starts against a wall to clear ground) on/off; prints the last decision. */
+  public battleRestage(on?: boolean): boolean {
+    const bs = (this.app as any).battleSystem
+    if (!bs) { console.warn('⚠️ BattleSystem not available'); return false }
+    if (typeof on === 'boolean') bs.restageEnabled = on
+    console.log(`⚔️ Battle re-staging is ${bs.restageEnabled ? 'ON' : 'OFF'} · last staging: ${bs.getStagingReport()}`)
+    return bs.restageEnabled
   }
 
   /** Print how each dialogue / battle shot resolves against the level and characters. */
@@ -963,6 +994,9 @@ export class ConsoleCommands {
 - getCameraInfo()                  - Show detailed camera info
 - cameraOcclusion(true/false)      - Dialogue / battle shot occlusion on/off (no arg = show)
 - cameraShotReport()               - Dialogue / battle shots: clear, adjusted, hidden or blocked
+- battleRestage(true/false)        - Move fights that start against a wall to clear ground (no arg = show + last staging)
+- jumpSpotHere(distance)           - Add a jump spot here (landing ahead) and print its JSON
+- showJumpSpots(true/false)        - Draw jump spot take-off rings and arcs
 
 🎮 PLAYER CONTROLLER:
 - setPlayerPosition(x, y, z)       - Set player position
@@ -1156,7 +1190,10 @@ export class ConsoleCommands {
     win.getCameraMode = () => this.getCameraMode()
     win.getCameraInfo = () => this.getCameraInfo()
     win.cameraOcclusion = (on?: boolean) => this.cameraOcclusion(on)
+    win.jumpSpotHere = (distance?: number) => this.jumpSpotHere(distance)
+    win.showJumpSpots = (on?: boolean) => this.showJumpSpots(on)
     win.cameraShotReport = () => this.cameraShotReport()
+    win.battleRestage = (on?: boolean) => this.battleRestage(on)
     
     // Player Controller Commands
     win.setPlayerPosition = (x: number, y: number, z: number) => this.setPlayerPosition(x, y, z)

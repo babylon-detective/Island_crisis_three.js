@@ -312,9 +312,6 @@ export class ParameterIntegration {
         case 'snapDistanceExtra':
           this.systems.playerController.snapDistanceExtra = value
           break
-        case 'ledgeMinDrop':
-          this.systems.playerController.ledgeMinDrop = value
-          break
         case 'stepSmoothTime':
           this.systems.playerController.stepSmoothTime = value
           break

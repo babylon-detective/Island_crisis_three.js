@@ -132,8 +132,8 @@ walking under arches remain impossible until 1.3 is done.
 * **Still open:**
   * the unified `ShotDirector` request API;
   * hard-freezing participants and making bystanders yield;
-  * the minimum-visual-delta / 180° rules;
-  * wall-aware battle staging.
+  * the minimum-visual-delta / 180° rules.
+* **Wall-aware battle staging is done.** A fight that starts against a wall, slope or water is turned or shifted onto clear ground (`stageClusterBattlePositions` → `findClearLayout`). See `docs/BATTLE_CAMERA.md` → Occlusion → Re-staging.
 
 ### 2.2 Recommended design: `ShotDirector`
 

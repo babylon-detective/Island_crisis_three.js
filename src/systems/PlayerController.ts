@@ -131,12 +131,12 @@ export class PlayerController {
   public stepSmoothTime: number = 0.1
   /** Seconds since the capsule last touched ground (0 while grounded). */
   private airTime: number = 0
-  /** Seconds since the last real launch (auto-jump / climb). */
+  /** Seconds since the last real launch (jump spot / climb). */
   private sinceLaunch: number = Infinity
   /** Seconds the capsule has been continuously grounded (auto-jump cooldown). */
   private groundedTime: number = 0
-  /** Minimum total drop for the running auto-jump to fire at a ledge (m). */
-  public ledgeMinDrop: number = 1.0
+  /** Active jump-spot arc: horizontal velocity held until landing (launchTo). */
+  private jumpFlight: { vx: number; vz: number } | null = null
   /** Coyote time: locomotion still counts as grounded for this long after leaving the ground. */
   public groundGraceTime: number = 0.12
   /** Extra snap-down reach on top of maxStepHeight (m), plus the slope term per frame. */
@@ -169,6 +169,7 @@ export class PlayerController {
   private dialogueManager: DialogueManager | null = null
   private battleManager: BattleSystem | null = null
   private pickupManager: { handleActionButton(source: InputTraceSource): boolean } | null = null
+  private jumpManager: { handleActionButton(source: InputTraceSource): boolean } | null = null
   // Guard to prevent repeated action triggers while button is held
   private actionConsumedThisPress: boolean = false
   private attackConsumedThisPress: boolean = false
@@ -1094,6 +1095,10 @@ export class PlayerController {
       if (!consumed && this.pickupManager) {
         consumed = this.pickupManager.handleActionButton(source)
       }
+      // Jump spots come last: talking, the Keeper and pickups win where they overlap
+      if (!consumed && this.jumpManager) {
+        consumed = this.jumpManager.handleActionButton(source)
+      }
       traceInputCommand({
         source,
         target: 'player',
@@ -1292,18 +1297,16 @@ export class PlayerController {
       // }
     }
     
-    // Auto-jump at ledges — fires when the player is running and the ground
-    // drops away ahead of them (no key press required). A continuous slope or a
-    // stair flight is not a ledge: the drop must exceed what the surface grade
-    // here and there explains by more than 1 m, and the far ground must not be
-    // a stair / ramp collider.
-    if (this.state.isRunning && this.state.onGround && this.state.canJump && !this.state.isSwimming) {
-      const hSpeed = Math.sqrt(this.state.velocity.x ** 2 + this.state.velocity.z ** 2)
-      if (hSpeed > 0.1 && this.isLedgeAhead(this.state.velocity.x / hSpeed, this.state.velocity.z / hSpeed)) {
-        this.state.velocity.y = this.config.jumpForce
-        this.state.canJump = false
-        this.state.onGround = false
-        this.markLaunched()
+    // Jump-spot flight: the horizontal speed of a launchTo() arc is held until
+    // landing, so stick input cannot cut the jump short (there is no auto-jump:
+    // jumping happens only at marked jump spots, see JumpSpotSystem).
+    if (this.jumpFlight) {
+      if (this.state.isSwimming || (this.state.onGround && this.sinceLaunch > 0.15)) {
+        this.jumpFlight = null
+      } else {
+        this.state.velocity.x = this.jumpFlight.vx
+        this.state.velocity.z = this.jumpFlight.vz
+        this.state.isMoving = true
       }
     }
 
@@ -1316,37 +1319,37 @@ export class PlayerController {
   }
 
   /**
-   * True only at a real ledge ahead: the ground profile along (dx, dz) has a
-   * single near-vertical drop (steeper than any walkable surface), the ground
-   * before it is within a step of the feet, and the total drop reaches
-   * ledgeMinDrop (or there is no ground). Hills, stairs, ramps and bumpy ground
-   * never qualify.
+   * Jump-spot launch: a ballistic arc from the current position that lands the
+   * feet on `landing` (world position of the landing ground). The arc peaks
+   * `apex` metres above the higher of take-off and landing. Returns false when
+   * the player cannot jump now (airborne, swimming).
    */
-  private isLedgeAhead(dx: number, dz: number): boolean {
-    if (this.sinceLaunch < this.airTime + 0.3 || this.groundedTime < 0.3) return false
+  public launchTo(landing: THREE.Vector3, apex = 1.2): boolean {
+    if (!this.state.onGround || this.state.isSwimming) return false
+    const g = this.config.gravity * this.abilityMods.gravityScale
+    if (g <= 0) return false
     const pos = this.state.position
     const feet = pos.y - this.config.height * 0.5
-    const fromY = this.collisionSystem.hasWorld() ? feet + this.config.maxStepHeight : undefined
-    const STEP = 0.3
-    const CLIFF = STEP * 2.75 // tan 70°: steeper than any walkable surface
-    let prev = feet
-    let cliff = false
-    for (let i = 1; i <= 4; i++) {
-      const hit = this.collisionSystem.getGroundHit(pos.x + dx * STEP * i, pos.z + dz * STEP * i, fromY)
-      if (hit && (hit.kind === 'stair' || hit.kind === 'ramp')) return false
-      const y = hit ? hit.y : -Infinity
-      if (!cliff) {
-        if (prev - y > CLIFF) {
-          // the surface before the drop must be walkable ground near the feet
-          if (Math.abs(prev - feet) > this.config.maxStepHeight) return false
-          cliff = true
-        } else if (Math.abs(y - feet) > this.config.maxStepHeight + STEP * i * 1.73) {
-          return false // ground ahead is out of reach anyway (wall / pit handled by falling)
-        }
-      }
-      prev = y
-    }
-    return cliff && feet - prev >= this.ledgeMinDrop
+    const peak = Math.max(feet, landing.y) + Math.max(0.3, apex)
+    const vy = Math.sqrt(2 * g * (peak - feet))
+    const tUp = vy / g
+    const tDown = Math.sqrt(2 * (peak - landing.y) / g)
+    const t = tUp + tDown
+    const vx = (landing.x - pos.x) / t
+    const vz = (landing.z - pos.z) / t
+    this.navigationTarget = null
+    this.navigationTargetEntity = null
+    this.jumpFlight = { vx, vz }
+    this.state.velocity.set(vx, vy, vz)
+    this.state.canJump = false
+    this.state.onGround = false
+    this.markLaunched()
+    return true
+  }
+
+  /** True while a jump-spot arc is in the air. */
+  public isJumpFlightActive(): boolean {
+    return this.jumpFlight !== null
   }
 
   private markLaunched(): void {
@@ -2200,6 +2203,11 @@ export class PlayerController {
   /** World item pickup — last in the contextual confirm chain (after battle and dialogue). */
   public setPickupManager(manager: { handleActionButton(source: InputTraceSource): boolean }): void {
     this.pickupManager = manager
+  }
+
+  /** Jump spots (JumpSpotSystem) — the very last link of the contextual confirm chain. */
+  public setJumpManager(manager: { handleActionButton(source: InputTraceSource): boolean }): void {
+    this.jumpManager = manager
   }
 
   /** Provide the ClimbSystem so the player auto-climbs ledges they push toward. */

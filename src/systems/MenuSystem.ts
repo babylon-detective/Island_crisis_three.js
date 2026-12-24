@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import type { CameraManager } from './CameraManager'
 import type { PlayerController } from './PlayerController'
 import type { SoundSystem } from './SoundSystem'
+import { PartyTurntable, type TurntableModelSource } from './party/PartyTurntable'
 import { type BattleActionId, BATTLE_ACTION_DEFS, getBattleActionOrder, moveBattleAction, resetBattleActionOrder } from './BattleActionConfig'
 
 // ============================================================================
@@ -41,6 +42,12 @@ export interface MenuCard {
   onNavigate?(dir: number): boolean
   /** Optional universal confirm (K / gamepad A) while this card is shown. Return true if consumed. */
   onConfirm?(): boolean
+  /**
+   * Optional: the character the wide Deep Menu's centre stage should show.
+   * `focused` is true while this card has the highlight. The first card that
+   * returns a subject wins; with none, the stage shows the Player.
+   */
+  stageSubject?(focused: boolean): { key: string; look: string | null; color: string } | null
 }
 
 export type MenuInputMode = 'keyboard' | 'mouse' | 'gamepad' | 'touch'
@@ -113,6 +120,17 @@ export class MenuSystem {
   // Card carousel
   private cards: MenuCard[] = []
   private currentCardIndex = 0
+  /** Card body elements in card order (carousel track children, or wide-layout panels). */
+  private cardEls: HTMLDivElement[] = []
+
+  // Wide layout (laptop / monitor): all cards around a centre stage
+  private wide = false
+  private wideQuery: MediaQueryList | null = null
+  private onWideQueryChange: (() => void) | null = null
+  private stageCanvas: HTMLCanvasElement | null = null
+  private stageTurntable: PartyTurntable | null = null
+  private stageKey: string | null = null
+  private stageModelSource: TurntableModelSource | null = null
 
   // Input — keyboard listener removed on close; touch swipe delta
   private boundMenuKeyDown: ((e: KeyboardEvent) => void) | null = null
@@ -182,6 +200,11 @@ export class MenuSystem {
     this.inputMode = mode
   }
 
+  /** Models for the wide layout's centre stage (same source as the PARTY card turntable). */
+  public setStageModelSource(source: TurntableModelSource): void {
+    this.stageModelSource = source
+  }
+
   // ── Input API (keyboard handled internally; gamepad routed from main) ────
 
   /** ◀ ▶ — previous / next card. */
@@ -197,7 +220,19 @@ export class MenuSystem {
     const consumed = this.cards[this.currentCardIndex]?.onNavigate?.(dir > 0 ? 1 : -1) ?? false
     if (consumed) this.soundSystem?.playUISfx('hover')
     if (consumed) this.scrollSelectionIntoView()
+    // Cards without rows (VITALS, COMBAT…): ▲▼ scroll the card itself, so a held
+    // d-pad / stick (InputSystem hold-to-repeat) scrolls through long content.
+    else return this.scrollCurrentCard(dir > 0 ? 1 : -1)
     return consumed
+  }
+
+  /** Scroll the current card's body by one step. False when it cannot scroll further. */
+  private scrollCurrentCard(dir: number): boolean {
+    const cardEl = this.cardEls[this.currentCardIndex]
+    if (!cardEl || cardEl.scrollHeight <= cardEl.clientHeight + 1) return false
+    const before = cardEl.scrollTop
+    cardEl.scrollTop = before + dir * 56
+    return cardEl.scrollTop !== before
   }
 
   /** Universal confirm on the highlighted row of the current card. */
@@ -215,7 +250,7 @@ export class MenuSystem {
    * the horizontal card carousel.
    */
   private scrollSelectionIntoView(): void {
-    const cardEl = this.cardTrack?.children[this.currentCardIndex] as HTMLElement | undefined
+    const cardEl = this.cardEls[this.currentCardIndex]
     const sel = cardEl?.querySelector<HTMLElement>('[data-selected="1"]')
     if (!cardEl || !sel) return
     const top = sel.getBoundingClientRect().top - cardEl.getBoundingClientRect().top + cardEl.scrollTop
@@ -327,6 +362,7 @@ export class MenuSystem {
    */
   public update(deltaTime: number): void {
     this.gameTimeMs += deltaTime * 1000
+    if (this.isActive && this.wide) this.syncStage()
 
     // Update the DOM timer at most once per second to keep things cheap.
     if (this.timerEl) {
@@ -506,6 +542,9 @@ export class MenuSystem {
 
     const s = this.resolveStats()
     this.currentCardIndex = 0
+    this.cardEls = []
+    this.wide = this.isWideViewport()
+    this.watchWideQuery()
 
     // ── Root overlay ────────────────────────────────────────────────────────
     // Full-screen, pointer-events disabled by default so Three.js canvas
@@ -526,6 +565,9 @@ export class MenuSystem {
     nameTag.textContent = s.name
     root.appendChild(nameTag)
 
+    if (this.wide) {
+      this.buildWidePanels(root, s)
+    } else {
     // ── Top card panel — mirrors Dialogue box layout, flipped to the top ────
     // Sits at the top of the viewport, below the name tag; player avatar is visible below it.
     // pointer-events:auto re-enabled here so nav buttons and swipe work.
@@ -589,8 +631,9 @@ export class MenuSystem {
         'overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;' +
         'overscroll-behavior:contain;touch-action:pan-y;'
       cardEl.innerHTML = card.build(s)
-      card.onMount?.(cardEl, s)
       this.cardTrack.appendChild(cardEl)
+      card.onMount?.(cardEl, s)
+      this.cardEls.push(cardEl)
     }
 
     clip.appendChild(this.cardTrack)
@@ -625,6 +668,7 @@ export class MenuSystem {
       // Mostly-horizontal swipes change card; vertical drags scroll the card.
       if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) this.navigateCard(dx < 0 ? +1 : -1)
     }, { passive: true })
+    }
 
     // ── Keyboard (active only while menu is open). Closing is I via main. ──
     this.boundMenuKeyDown = (e: KeyboardEvent) => {
@@ -649,6 +693,14 @@ export class MenuSystem {
   }
 
   private hidePanels(): void {
+    this.stageTurntable?.dispose()
+    this.stageTurntable = null
+    this.stageCanvas = null
+    this.stageKey = null
+    this.cardEls = []
+    if (this.wideQuery && this.onWideQueryChange) this.wideQuery.removeEventListener('change', this.onWideQueryChange)
+    this.wideQuery = null
+    this.onWideQueryChange = null
     if (this.boundMenuKeyDown) {
       document.removeEventListener('keydown', this.boundMenuKeyDown)
       this.boundMenuKeyDown = null
@@ -679,6 +731,7 @@ export class MenuSystem {
 
   /** Sync track position, title label, and dot indicators to currentCardIndex. */
   private applyCardState(): void {
+    if (this.wide) { this.applyWideCardState(); return }
     if (!this.cardTrack || !this.cardTitleEl || !this.dotsEl) return
     const i = this.currentCardIndex
     const n = this.cards.length
@@ -695,6 +748,161 @@ export class MenuSystem {
       dot.textContent = '●'
       this.dotsEl.appendChild(dot)
     }
+  }
+
+  // ============================================================================
+  // WIDE LAYOUT (laptop / monitor)
+  //
+  //   ┌──────────── name · playtime ────────────┐
+  //   │ card │                          │ card  │
+  //   │ card │   centre stage: the      │ card  │
+  //   │ card │   highlighted character  │ card  │
+  //   │ card │                          │       │
+  //   └─────────────────────────────────────────┘
+  //
+  // Every card is on screen at once, split evenly into two side columns; the
+  // focused card (◀▶, or a click) grows and is outlined. The stage always shows
+  // the highlighted character: the member viewed on the PARTY card while it is
+  // focused, otherwise the leader. Phones / tablets keep the carousel.
+  // ============================================================================
+
+  private static readonly WIDE_QUERY = '(min-width: 1024px) and (min-height: 600px) and (orientation: landscape) and (pointer: fine)'
+
+  private isWideViewport(): boolean {
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function' &&
+      window.matchMedia(MenuSystem.WIDE_QUERY).matches
+  }
+
+  /** Rebuild the panels when the window crosses the wide / narrow boundary while open. */
+  private watchWideQuery(): void {
+    if (this.wideQuery || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    this.wideQuery = window.matchMedia(MenuSystem.WIDE_QUERY)
+    this.onWideQueryChange = () => {
+      if (!this.isActive || this.isWideViewport() === this.wide) return
+      const keep = this.currentCardIndex
+      const old = this.panelRoot
+      this.panelRoot = null
+      old?.remove()
+      this.hidePanels()
+      this.showPanels()
+      this.currentCardIndex = Math.min(keep, this.cards.length - 1)
+      this.applyCardState()
+    }
+    this.wideQuery.addEventListener('change', this.onWideQueryChange)
+  }
+
+  private buildWidePanels(root: HTMLDivElement, s: PlayerMenuStats): void {
+    root.setAttribute('data-menu-wide', '')
+    root.style.pointerEvents = 'auto'
+    root.style.background =
+      'radial-gradient(ellipse at 50% 60%, rgba(24,27,40,0.985), rgba(0,0,0,0.99) 70%)'
+
+    // Text scales with the screen (cards author their sizes in px)
+    const zoom = Math.min(1.45, Math.max(1, window.innerWidth / 1280))
+
+    // Playtime, top right (the name tag is already top centre)
+    this.timerEl = document.createElement('div')
+    this.timerEl.style.cssText =
+      'position:absolute;top:20px;right:32px;color:#b9d0d8;font-size:15px;letter-spacing:2px;' +
+      'font-variant-numeric:tabular-nums;'
+    this.timerEl.textContent = this.formatPlaytime()
+    root.appendChild(this.timerEl)
+
+    const grid = document.createElement('div')
+    grid.style.cssText =
+      'position:absolute;top:56px;bottom:24px;left:24px;right:24px;display:grid;' +
+      'grid-template-columns:minmax(0,1fr) minmax(280px,0.8fr) minmax(0,1fr);gap:20px;'
+    root.appendChild(grid)
+
+    const half = Math.ceil(this.cards.length / 2)
+    const columns = [document.createElement('div'), document.createElement('div')]
+    for (const col of columns) {
+      col.style.cssText = 'display:flex;flex-direction:column;gap:14px;min-height:0;'
+    }
+
+    // Centre stage
+    const stage = document.createElement('div')
+    stage.style.cssText =
+      'position:relative;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;min-height:0;'
+    const canvas = document.createElement('canvas')
+    canvas.style.cssText = 'width:100%;height:100%;display:block;cursor:grab;'
+    stage.appendChild(canvas)
+    const stageHint = document.createElement('div')
+    stageHint.style.cssText = 'position:absolute;bottom:6px;left:0;right:0;text-align:center;font-size:11px;color:#777;letter-spacing:1px;'
+    stageHint.textContent = '⟲ drag · Q / E'
+    stage.appendChild(stageHint)
+    this.stageCanvas = canvas
+
+    grid.appendChild(columns[0])
+    grid.appendChild(stage)
+    grid.appendChild(columns[1])
+
+    this.cards.forEach((card, i) => {
+      const panel = document.createElement('div')
+      panel.dataset.cardIndex = String(i)
+      panel.style.cssText =
+        'flex:1 1 0;min-height:0;display:flex;flex-direction:column;border-radius:12px;' +
+        'background:rgba(0,0,0,0.55);border:1px solid rgba(255,255,255,0.10);' +
+        'transition:flex-grow 0.25s ease,border-color 0.2s,box-shadow 0.2s;overflow:hidden;'
+      const title = document.createElement('div')
+      title.style.cssText =
+        'flex:0 0 auto;padding:10px 18px 6px;color:#ffd866;font-size:13px;font-weight:bold;letter-spacing:2px;'
+      title.textContent = card.title
+      const body = document.createElement('div')
+      body.style.cssText =
+        `flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 18px 14px;` +
+        `display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain;zoom:${zoom};`
+      body.innerHTML = card.build(s)
+      panel.appendChild(title)
+      panel.appendChild(body)
+      // A click anywhere on a card focuses it (its own rows still handle the tap)
+      panel.addEventListener('pointerdown', () => {
+        if (this.currentCardIndex === i) return
+        this.currentCardIndex = i
+        this.soundSystem?.playUISfx('click')
+        this.applyCardState()
+      })
+      columns[i < half ? 0 : 1].appendChild(panel)
+      card.onMount?.(body, s)
+      this.cardEls.push(body)
+    })
+
+    // Stage turntable after the cards mounted (the PARTY card skips its own in wide mode)
+    if (this.stageModelSource) {
+      const subject = this.stageSubject()
+      this.stageTurntable = new PartyTurntable(canvas, this.stageModelSource, subject.look, subject.color, true)
+      this.stageKey = subject.key
+    }
+  }
+
+  /** Who the stage should show right now. */
+  private stageSubject(): { key: string; look: string | null; color: string } {
+    for (let i = 0; i < this.cards.length; i++) {
+      const sub = this.cards[i].stageSubject?.(i === this.currentCardIndex)
+      if (sub) return sub
+    }
+    return { key: 'player', look: null, color: '#ffd866' }
+  }
+
+  /** Swap the stage model when the highlighted character changes (polled each frame). */
+  private syncStage(): void {
+    if (!this.stageTurntable) return
+    const sub = this.stageSubject()
+    if (sub.key === this.stageKey) return
+    this.stageKey = sub.key
+    this.stageTurntable.setLook(sub.look, sub.color)
+  }
+
+  private applyWideCardState(): void {
+    this.cardEls.forEach((body, i) => {
+      const panel = body.parentElement as HTMLDivElement | null
+      if (!panel) return
+      const focused = i === this.currentCardIndex
+      panel.style.flexGrow = focused ? '2.2' : '1'
+      panel.style.borderColor = focused ? 'rgba(255,216,102,0.75)' : 'rgba(255,255,255,0.10)'
+      panel.style.boxShadow = focused ? '0 0 18px rgba(255,216,102,0.18)' : 'none'
+    })
+    this.syncStage()
   }
 
   // ============================================================================

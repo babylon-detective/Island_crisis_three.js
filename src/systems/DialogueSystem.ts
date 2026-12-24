@@ -54,7 +54,14 @@ export interface DialogueNode {
   onEnter?: () => void
   /** If true, the dialogue ends after this node (ignores choices) */
   isTerminal?: boolean
+  /** Choice-less line that continues to this node on confirm (multi-line scenes / skits). */
+  next?: string
+  /** Scripted scenes: who the camera frames for this line (NPC id or 'player'). */
+  focusId?: string
 }
+
+/** Where a scripted scene's camera can frame each participant. */
+export type SkitFocusResolver = (id: string) => { position: THREE.Vector3; rotation: number } | null
 
 export interface DialogueTree {
   /** Unique tree identifier */
@@ -95,6 +102,8 @@ export class DialogueManager {
 
   // — runtime state —
   private activeNpcId: string | null = null
+  /** Scripted scene (party skit) running: camera follows each line's focusId. */
+  private skit: { resolve: SkitFocusResolver; focusId: string | null; onEnd: (() => void) | null } | null = null
   private activeTree: DialogueTree | null = null
   private activeNodeId: string | null = null
   private isActive: boolean = false
@@ -426,6 +435,7 @@ export class DialogueManager {
     this.activeNodeId = nodeId
     node.onEnter?.()
     this.choicesVisible = false
+    if (this.skit && node.focusId) this.focusSkitOn(node.focusId)
 
     // Play node-specific animation
     if (node.animation && this.activeNpcId) {
@@ -533,6 +543,9 @@ export class DialogueManager {
       this.cameraManager.exitDialogueMode()
     }
 
+    const skitEnd = this.skit?.onEnd ?? null
+    this.skit = null
+
     // Clear active state AFTER camera exit is initiated
     this.isActive = false
     this.activeTree = null
@@ -556,6 +569,62 @@ export class DialogueManager {
         }))
       }, 320)
     }
+    skitEnd?.()
+  }
+
+  // --------------------------------------------------------------------------
+  // SCRIPTED SCENES (party skits)
+  // --------------------------------------------------------------------------
+
+  /**
+   * Play a scripted multi-character scene through the regular dialogue box and
+   * camera. Each line's `focusId` (an NPC id or 'player') is framed in turn;
+   * lines chain with `next`. The world freezes like any dialogue. `onEnd` runs
+   * when the scene ends (last line confirmed, or skipped with endDialogue()).
+   */
+  startSkit(tree: DialogueTree, resolve: SkitFocusResolver, onEnd?: () => void): boolean {
+    if (this.isActive || this.cameraManager?.isFading() || this.cameraManager?.isInDialogueMode() ||
+      this.cameraManager?.isInBattleMode()) return false
+    const first = tree.nodes.get(tree.startNodeId)
+    const focusId = first?.focusId ?? 'player'
+    const target = resolve(focusId)
+    if (!first || !target) return false
+
+    this.trees.set(tree.id, tree)
+    this.activeTree = tree
+    this.activeNpcId = focusId === 'player' ? null : focusId
+    this.isActive = true
+    this.clusterNpcIds = []
+    this.selectedClusterIndex = 0
+    this.skit = { resolve, focusId, onEnd: onEnd ?? null }
+
+    this.uiCallbacks?.hidePrompt()
+    this.hidePromptOverlay()
+    this.promptVisible = false
+    if (this.activeNpcId) this.aiSystem.playAnimation(this.activeNpcId, 'talking', false)
+    this.cameraManager?.enterDialogueMode(target.position, target.rotation, focusId, { showPlayer: true })
+    this.goToNode(tree.startNodeId)
+    logger.info(LogModule.SYSTEM, `Skit started: ${tree.id}`)
+    return true
+  }
+
+  isSkitActive(): boolean {
+    return this.skit !== null
+  }
+
+  /** Swing the scene's camera to the speaker of the current line. */
+  private focusSkitOn(id: string): void {
+    const skit = this.skit
+    if (!skit || skit.focusId === id) return
+    const target = skit.resolve(id)
+    if (!target) return
+    if (skit.focusId && skit.focusId !== 'player') {
+      try { this.charAnimSystem.crossfadeTo(skit.focusId, 'idle', 0.3) } catch (_) {}
+    }
+    skit.focusId = id
+    this.activeNpcId = id === 'player' ? null : id
+    if (this.activeNpcId) this.aiSystem.playAnimation(this.activeNpcId, 'talking', false)
+    this.cameraManager?.updateDialogueTarget(target.position, target.rotation, id)
   }
 
   queueBattleAfterDialogue(npcId: string): void {
@@ -635,6 +704,13 @@ export class DialogueManager {
     if (!node) {
       traceInputCommand({ source, target: 'dialogue', command: 'confirm', result: 'executed', details: { reason: 'missing-node' } })
       this.endDialogue()
+      return true
+    }
+
+    // Multi-line scene: continue to the next line
+    if (node.next && !node.isTerminal && this.currentVisibleChoices.length === 0) {
+      traceInputCommand({ source, target: 'dialogue', command: 'confirm', result: 'executed', details: { next: node.next } })
+      this.goToNode(node.next)
       return true
     }
 

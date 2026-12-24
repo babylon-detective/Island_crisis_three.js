@@ -43,12 +43,13 @@ browser console (`switchCamera('freeview')`).
 
 ### Automatic (contextual) moves
 
-There is **no jump, crouch or climb button** — the controller reacts to the
-terrain on its own (`PlayerController`):
+There is **no crouch or climb button**, and no free jump — the controller
+reacts to the terrain on its own (`PlayerController`). Jumping happens only at
+marked **jump spots** (`src/config/jump-spots.json`, `JumpSpotSystem`):
 
 | Situation | What happens |
 |---|---|
-| Running toward a drop of more than ~1 m | Auto-jump (leap) across it |
+| Standing at a jump spot, facing its landing | A `JUMP` word shows: confirm (`K` / `A` / click) or tap it to leap along an arc to the landing point |
 | Running for ~3 s | Run turns into a sprint |
 | Holding movement toward a climbable ledge (~0.15 s) | Auto-climb |
 | Walking into a wall / heavy object | Push animation; you slide along walls instead of climbing them |

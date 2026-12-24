@@ -97,7 +97,12 @@ Dialogue and battle shots are authored as fixed offsets, so on their own they ca
 - **Debugging:**
   - Use `cameraOcclusion(false)` / `cameraOcclusion(true)`, or the *Occlusion* checkbox in the debug editor's Battle Camera and Dialogue Camera folders, to compare against the authored shots.
   - `cameraShotReport()` prints, for the current battle positions, each shot's status (`clear` / `adjusted` / `hidden` / `blocked`), the candidate it used, who it hides and how long the solve took. In dialogue it prints the current shot.
-- Battle staging still places the fighters 8 units apart without checking walls. Very tight spots can still report `blocked`.
+- **Re-staging** (`BattleSystem.stageClusterBattlePositions`): the fighters stand 8 units apart along the player → enemy line, but that layout is scored for clear ground first (`scoreLayout`, 0 = clear):
+  - 3 for each slot without dry ground within 0.8 m of the fight's floor (a wall, cliff, slope or water);
+  - 2 for each slot with a wall between it and the centre;
+  - 1 for each blocked camera-room probe: 4.5 m over each side's shoulders and to both flanks of the centre, where the battle shots put the camera.
+
+  If the score isn't 0, `findClearLayout` tries turns of the axis (±30° up to 180°) and shifts of the centre (2.5 m and 5 m in 8 directions, only to ground reachable without crossing a wall). It uses the cleanest layout, with a small cost per metre and per turn so small moves win ties. The fight stays put if nothing nearby is cleaner. The player returns to where the fight began afterwards. Tuning is in `STAGING` at the top of `BattleSystem.ts`; `battleRestage(false)` turns it off, and `battleRestage()` prints the last decision (also logged in the `⚔️ Staging` line). Very tight spots with no clear ground nearby can still report `blocked`.
 
 **Testing & QA**
 
@@ -108,6 +113,7 @@ Dialogue and battle shots are authored as fixed offsets, so on their own they ca
   - Test skip behavior: rapid taps while camera is busy should invoke `skipSequence()` and return to `menuIdle`.
   - Test magic/AOE skills with `wideAction` to ensure effects remain readable.
   - Fight next to a wall, under trees and indoors with a full party and several enemies, then run `cameraShotReport()`: no shot should be `blocked` in open areas, and hidden allies or bystanders must reappear after the battle (skip, escape, victory, defeat).
+  - Start a fight with your back to a wall or a cliff edge: the `⚔️ Staging` log should say `re-staged`, nobody should stand inside a wall or in water, and after the battle you should be back where it began.
 
 **Notes for Designers / Animators**
 

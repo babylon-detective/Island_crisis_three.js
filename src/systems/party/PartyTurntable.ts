@@ -42,7 +42,17 @@ export class PartyTurntable {
     else if (e.code === 'KeyE') { this.nudge(0.35); e.preventDefault() }
   }
 
-  constructor(private canvas: HTMLCanvasElement, private source: TurntableModelSource, look: string | null, ringColor: string) {
+  /**
+   * `stage`: the wide Deep Menu's centre stage — renders whenever its canvas is
+   * on screen (no PARTY-card carousel checks).
+   */
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private source: TurntableModelSource,
+    look: string | null,
+    ringColor: string,
+    private stage = false,
+  ) {
     let r: THREE.WebGLRenderer | null = null
     try {
       r = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'low-power' })
@@ -124,6 +134,7 @@ export class PartyTurntable {
     if (!c.isConnected) return false
     const r = c.getBoundingClientRect()
     if (r.width < 2) return false
+    if (this.stage) return true
     return r.right > 0 && r.left < window.innerWidth && r.left > -2 && r.right < window.innerWidth + 2 &&
       !!c.closest('[data-party-card]') && this.cardIsCurrent()
   }

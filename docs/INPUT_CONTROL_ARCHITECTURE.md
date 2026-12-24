@@ -31,11 +31,26 @@ not tied to one feature. It means the same thing everywhere:
 | **System Menu** toggle (cards) | `I` | `Y` | ≡ |
 | Pause | `Enter` | `Start` | `IC` start button |
 | **Cycle field party leader** (next / previous; 2+ members, field only) | `O` / `U` | `RB` / `LB` | leader chip `● NAME ⇄` beside the moon icon |
+| **Party skit** "where to next?" (field only; the same control skips it) | `T` | `Select` | `💬` chip left of the moon icon (`⏭` while playing) |
+| **Jump** (only at jump spots, where the `JUMP` word shows) | `K` / left click | `A` | tap `JUMP` |
 
 The keyboard cluster **J I K L always mirrors the gamepad face buttons X Y A B**.
 `O` / `U` sit on either side of that cluster and mirror the bumpers `RB` / `LB`.
-`M`, `R` and gamepad `Select` are not bound. `Q` / `E` only turn the PARTY
-card's 3D model while the Deep Menu is open.
+`M` and `R` are not bound. `Q` / `E` only turn the PARTY card's 3D model (or
+the wide Deep Menu's centre stage) while the Deep Menu is open.
+
+**Jump spots:** there is no auto-jump. `JumpSpotSystem` shows `JUMP` while the
+player stands in a spot's take-off zone, grounded, facing its landing. Confirm
+reaches it as the **last link of the confirm chain** (battle → dialogue →
+pickup → jump), so talking, the Keeper and pickups win where they overlap.
+Spots live in `src/config/jump-spots.json`; `jumpSpotHere(distance)` captures
+one where you stand and `showJumpSpots()` draws them.
+
+**Menu hold-to-repeat (gamepad):** while the Quick Menu or Deep Menu is open,
+holding the d-pad or stick repeats the move (first repeat after 350 ms, then
+every 120 ms, speeding up to 60 ms). Battle and dialogue keep one move per
+press. In the Deep Menu, ▲ ▼ on a card without rows scrolls the card.
+Keyboard arrows already repeat through the OS key repeat.
 
 **Save slot picker** (Keeper "Record / Remember the journey", title CONTINUE):
 it owns input while open. `W/S` / ▲▼ / tap move, `K` / `A` / tap confirm,
@@ -112,6 +127,12 @@ The core rule is still:
   melee weapons dash in, ranged weapons fire from place.
 - ◀ ▶ switches cards, ▲ ▼ moves between rows inside a card, and confirm acts
   on the highlighted row.
+- **Wide layout** (landscape, at least 1024 × 600, mouse / trackpad): every
+  card is on screen at once in two side columns around a centre stage. The
+  focused card (◀ ▶, or a click) grows and is outlined. The stage always shows
+  the highlighted character: the member viewed on the PARTY card while it is
+  focused, otherwise the leader (drag, `Q` / `E` or the right stick turn it).
+  Phones and tablets keep the one-card carousel.
 - **ABILITIES** shows a collapsible Loop › Category › ability tree. Confirm
   expands or collapses a node. The detail box shows the ability's battle *and*
   field expressions.
@@ -179,7 +200,7 @@ The core rule is still:
 
 | Context | Keys |
 |---|---|
-| Navigation | `WASD` move (runs by default) · hold `Shift` walk · `K` / left click talk / confirm · `L` / right click fight · `X` or `J` Quick Menu · `Z` or `I` Deep Menu · `O` / `U` next / previous leader · `Enter` pause · `Esc` release mouse look |
+| Navigation | `WASD` move (runs by default) · hold `Shift` walk · `K` / left click talk / confirm / jump (at a jump spot) · `L` / right click fight · `X` or `J` Quick Menu · `Z` or `I` Deep Menu · `O` / `U` next / previous leader · `T` party skit · `Enter` pause · `Esc` release mouse look |
 | Field target mode | camera look snap-locks the target nearest the aim line · `Q/E` / wheel (gamepad `LB/RB`) snap to previous / next target · `A/D` (or `W/S`) target · `K` select (casts at once when only one target is allowed) · `K` on CAST casts · `L` / `Esc` / `J` back |
 | Quick menu | `A/D` slot · `W/S` ring · `K` use · `J` close |
 | System Menu | `A/D` card · `W/S` row · `K` select · `I` close · `Q/E` turn the PARTY model |
@@ -215,7 +236,7 @@ Listener order:
 
 | Context | Buttons |
 |---|---|
-| Navigation | Left stick move · right stick look · `A` talk / confirm · `B` fight · `X` quick menu · `Y` system Menu · `RB` / `LB` next / previous leader · `Start` pause (no jump / crouch / camera buttons — jumping, climbing, pushing and swimming are automatic) |
+| Navigation | Left stick move · right stick look · `A` talk / confirm / jump (at a jump spot) · `B` fight · `X` quick menu · `Y` system Menu · `RB` / `LB` next / previous leader · `Select` party skit · `Start` pause (no crouch / camera buttons — climbing, pushing and swimming are automatic) |
 | Quick menu | ◀ ▶ slot · ▲ ▼ ring · `A` use · `X` close |
 | System Menu | ◀ ▶ card · ▲ ▼ row · `A` select · `Y` close · right stick turns the PARTY model |
 | Save slots | ▲ ▼ slot · `A` record / load / confirm · `B` back |
@@ -257,6 +278,9 @@ Tune it live in the debug editor (F2): **Camera › 🎮 Gamepad look** has spee
 - Battle: tap an action chip, then tap an enemy chip or `↩ Back`.
 - Party leader: tap the `● NAME ⇄` chip beside the moon icon (shown with 2+
   travelling members, field only).
+- Party skit: tap the `💬` chip left of the moon icon; a dot marks an unheard
+  skit. While it plays the chip shows `⏭` and skips it.
+- Jump: tap the `JUMP` word shown at jump spots.
 - PARTY card: tap a member chip to view them, drag the 3D model to turn it.
 - Save slots: tap a slot, then `YES` / `NO`; `↩ Back` closes the list.
 - All layouts are designed for a phone width first. Panels are
@@ -418,6 +442,12 @@ Whenever input changes, verify all of these:
 - Closing a menu with `K` / `A` doesn't trigger talk, jump or fight in the
   world.
 - Holding toward a climbable ledge climbs it automatically.
+- Running off a ledge never jumps by itself; `JUMP` shows only at jump spots,
+  and `K` / `A` / tap there leaps to the landing point.
+- Holding the d-pad in the Quick / Deep Menu keeps scrolling; in battle and
+  dialogue it moves once.
+- `T` / `Select` / `💬` plays a party skit in the field and skips it while it
+  plays; it does nothing in battle, dialogue or menus.
 - Touch drag camera does not stick or drift. Battle chips execute on tap.
 
 ---

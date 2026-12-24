@@ -1,0 +1,13 @@
+{
+  "_doc": "Jump spots (docs/INPUT_CONTROL_ARCHITECTURE.md > Jump spots). There is no auto-jump: the player jumps only here, with confirm (K / gamepad A / click) or by tapping the JUMP word. 'from' is the take-off point (feet), 'to' the landing point; a null y snaps to the ground. 'radius' (m) is the take-off zone, 'facing' (deg) how far the player may face away from the jump direction, 'apex' (m) the arc height above the higher end. Capture new spots in the browser console with jumpSpotHere(distance).",
+  "spots": [
+    {
+      "id": "climb-yard-leap",
+      "from": [36.9, 3.6, -29.6],
+      "to": [40.6, null, -29.6],
+      "radius": 1.1,
+      "facing": 75,
+      "apex": 0.9
+    }
+  ]
+}

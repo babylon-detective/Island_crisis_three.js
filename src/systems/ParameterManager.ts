@@ -163,7 +163,6 @@ export const DEFAULT_PARAMETER_SETS: Record<ParameterCategory, ParameterSet> = {
       // Grounding on slopes / stairs (PlayerController)
       { id: 'maxStepHeight', category: 'player', type: 'number', min: 0.1, max: 1, step: 0.05, defaultValue: 0.45, currentValue: 0.45, description: 'Max step-up height (taller = wall / climb)', unit: 'm' },
       { id: 'snapDistanceExtra', category: 'player', type: 'number', min: 0, max: 0.5, step: 0.01, defaultValue: 0.1, currentValue: 0.1, description: 'Extra snap-down reach beyond step height', unit: 'm' },
-      { id: 'ledgeMinDrop', category: 'player', type: 'number', min: 0.5, max: 5, step: 0.1, defaultValue: 1.0, currentValue: 1.0, description: 'Auto-jump: minimum ledge drop', unit: 'm' },
       { id: 'stepSmoothTime', category: 'player', type: 'number', min: 0.01, max: 0.4, step: 0.01, defaultValue: 0.1, currentValue: 0.1, description: 'Visual step smoothing time', unit: 's' },
       // Foot IK (FootIKSystem)
       { id: 'footIKEnabled', category: 'player', type: 'boolean', defaultValue: true, currentValue: true, description: 'Foot IK on slopes / stairs' },

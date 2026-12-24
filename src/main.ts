@@ -67,6 +67,10 @@ import { anySaves, lastUsedSlot, listSlotMeta, formatPlaytime } from './systems/
 import type { InteractableSpec } from './systems/abilities/FieldInteractables'
 import savePointConfig from './config/save-points.json'
 import partyTrialsConfig from './config/party-trials.json'
+import jumpSpotsConfig from './config/jump-spots.json'
+import partySkitsConfig from './config/party-skits.json'
+import { PartySkits, type SkitDef } from './systems/party/PartySkits'
+import { JumpSpotSystem, type JumpSpotDef } from './systems/JumpSpotSystem'
 import { MoonPhaseHUD } from './systems/MoonPhaseHUD'
 import { ClimbSystem } from './systems/ClimbSystem'
 import { WaterSystem } from './systems/WaterSystem'
@@ -1014,6 +1018,8 @@ class IntegratedThreeJSApp {
   private lootTables: LootTableRegistry = new LootTableRegistry()
   private spawnSystem: SpawnSystem | null = null
   private itemPickupSystem: ItemPickupSystem | null = null
+  private jumpSpots: JumpSpotSystem | null = null
+  private partySkits: PartySkits | null = null
   private potionScatterSystem: PotionScatterSystem | null = null
   /** Single source of truth for player HP; shared by BattleSystem and InventoryDisplay so it persists across battles and exploration. */
   private playerStats: PlayerStatsSystem = new PlayerStatsSystem(30)
@@ -1300,6 +1306,8 @@ class IntegratedThreeJSApp {
       // handled these when it closed something this frame (modalConsumed).
       if (!modalConsumed && input.quickMenuPressed) this.toggleQuickMenu('gamepad')
       if (!modalConsumed && input.systemMenuPressed) this.toggleSystemMenu('gamepad')
+      // Select — party skit "where to next?" (keyboard T); again skips it
+      if (input.skitPressed) this.partySkits?.toggle('gamepad')
       // RB / LB — cycle the field party leader (keyboard O / U)
       if (!modalActive && !modalConsumed && (input.leaderNextPressed || input.leaderPrevPressed)) {
         this.leaderSwap?.cycle(input.leaderNextPressed ? 1 : -1, 'gamepad')
@@ -1569,6 +1577,7 @@ class IntegratedThreeJSApp {
       this.battleSystem.setMoonPhaseSource(() => this.moonCycle.getPhase())
       this.battleSystem.setPartyRoster(this.partyRoster)
       this.battleSystem.setGroundSampler((x, z, probeY) => this.collisionSystem.getGroundHeight(x, z, probeY))
+      this.battleSystem.setWaterSampler((x, z) => this.waterSystem.sample(x, z)?.meanY ?? null)
       this.battleSystem.setEnemyDefeatedListener((_id, npcClass) => this.onEnemyDefeatedForQuests(npcClass))
       this.battleSystem.setItemSystem(this.itemSystem)
       this.battleSystem.setInputMode(this.activeInputMode)
@@ -1677,12 +1686,9 @@ class IntegratedThreeJSApp {
       // PARTY — rotate through members on a 3D turntable: stats, battle abilities, field kit, LEAD
       {
         const abilities = this.abilityRuntime.abilities
-        this.menuSystem.addCard(createPartyMenuCard({
-          roster: this.partyRoster,
-          abilities,
-          getPlayerHP: () => ({ hp: this.playerStats.getHP(), max: this.playerStats.getMaxHP() }),
-          getPlayerLevel: () => this.battleSystem?.getPlayerLevel() ?? 1,
-          createModel: look => this.npcSystem?.createPreviewModel(look as never) ?? null,
+        // Character previews: PARTY card turntable + the wide Deep Menu's centre stage
+        const previewSource = {
+          createModel: (look: string | null) => this.npcSystem?.createPreviewModel(look as never) ?? null,
           getIdleClip: () => {
             const ids = [...ALLY_IDS.map(id => ALLY_DEFS[id].npcId), ...(this.npcSystem?.getAllNPCs().map(n => n.id) ?? [])]
             for (const id of ids) {
@@ -1691,6 +1697,15 @@ class IntegratedThreeJSApp {
             }
             return null
           },
+        }
+        this.menuSystem.setStageModelSource(previewSource)
+        this.menuSystem.addCard(createPartyMenuCard({
+          roster: this.partyRoster,
+          abilities,
+          getPlayerHP: () => ({ hp: this.playerStats.getHP(), max: this.playerStats.getMaxHP() }),
+          getPlayerLevel: () => this.battleSystem?.getPlayerLevel() ?? 1,
+          createModel: previewSource.createModel,
+          getIdleClip: previewSource.getIdleClip,
           setLeader: (id: MemberId) => !this.playerController.isSwimming() && (this.leaderSwap?.setLeader(id, true) ?? false),
           playSfx: id => this.soundSystem?.playUISfx(id),
         }), 1)
@@ -1729,6 +1744,16 @@ class IntegratedThreeJSApp {
       this.itemPickupSystem.setInputMode(this.activeInputMode)
       if (this.soundSystem) this.itemPickupSystem.setSoundSystem(this.soundSystem)
       this.playerController.setPickupManager(this.itemPickupSystem)
+
+      // Jump spots — the only place the player jumps (no auto-jump); last in the confirm chain
+      this.jumpSpots = new JumpSpotSystem((jumpSpotsConfig as unknown as { spots: JumpSpotDef[] }).spots, {
+        player: this.playerController,
+        scene: this.scene,
+        groundAt: (x, z, probeY) => this.collisionSystem.getGroundHeight(x, z, probeY),
+        isFieldFree: () => this.isFieldFree(),
+      })
+      this.playerController.setJumpManager(this.jumpSpots)
+      this.consoleCommands?.setJumpSpotSystem(this.jumpSpots)
 
       // Potion scatter — procedurally sprinkles potions across the level (data-driven, see SpawnSystem)
       this.potionScatterSystem = new PotionScatterSystem(this.spawnSystem, this.lootTables, this.itemSystem, this.collisionSystem)
@@ -1892,6 +1917,28 @@ class IntegratedThreeJSApp {
 
     // ── Party trials (puzzles for each ally's field kit) ──
     this.spawnPartyTrials()
+
+    // ── Party skits: "where to next?" (Select / T / 💬 chip) ──
+    if (this.dialogueManager) {
+      const field = abilities.getField()
+      this.partySkits = new PartySkits((partySkitsConfig as unknown as { skits: SkitDef[] }).skits, {
+        roster: this.partyRoster,
+        flags: this.gameFlags,
+        dialogue: this.dialogueManager,
+        npcSystem: this.npcSystem,
+        player: this.playerController,
+        charAnim: this.characterAnimationSystem,
+        isTrialDone: id => field?.get(`trial-${id}-orb`)?.state === 'taken',
+        tokens: () => ({
+          kills: String(this.gameFlags.getQuestStage('sol_kills')),
+          need: String(IntegratedThreeJSApp.SOL_KILLS_NEEDED),
+          leader: this.partyRoster.getLeader() === 'player' ? 'You' : ALLY_DEFS[this.partyRoster.getLeader() as AllyId].name,
+        }),
+        isFieldFree: () => this.isFieldFree(),
+        playSfx: id => this.soundSystem?.playUISfx(id),
+      })
+      ;(window as unknown as Record<string, unknown>).skitNow = () => this.partySkits?.describe()
+    }
 
     // ── The Keeper ──
     const holo = this.objectManager.getObject('hologram')
@@ -4028,6 +4075,12 @@ void main() {
             event.preventDefault()
           }
           break
+        case 't':
+          // T (gamepad Select) — party skit "where to next?"; again skips it
+          if (!event.repeat && !(event.target instanceof HTMLInputElement) && this.partySkits?.toggle('keyboard')) {
+            event.preventDefault()
+          }
+          break
         case 'o':
         case 'u':
           // O / U (gamepad RB / LB) — next / previous field party leader (body swap).
@@ -4614,6 +4667,11 @@ void main() {
         if (this.menuSystem) {
           this.menuSystem.update(deltaTime)
         }
+        this.jumpSpots?.update()
+        this.partySkits?.update()
+        // Held d-pad / stick repeats only inside the Quick and Deep Menus
+        this.gamepadHandler?.setMenuNavRepeat(
+          (this.menuSystem?.isMenuActive() ?? false) || (this.inventoryDisplay?.isInventoryActive() ?? false))
         if (this.abilityRuntime) {
           const exploring = !inDialogue && !inBattle && !inMenu && !this.pauseManager.getPaused()
           this.abilityRuntime.update(exploring ? deltaTime : 0, exploring)
@@ -4927,6 +4985,21 @@ void main() {
     }
 
     return false
+  }
+
+  /** Free roaming: no battle, dialogue, menu, picker, pickup, target mode or pause. */
+  private isFieldFree(): boolean {
+    return this.gameplayInputEnabled &&
+      !this.pauseManager.getPaused() &&
+      !(this.battleSystem?.isBattleActive() ?? false) &&
+      !(this.dialogueManager?.isDialogueActive() ?? false) &&
+      !(this.menuSystem?.isMenuActive() ?? false) &&
+      !(this.inventoryDisplay?.isInventoryActive() ?? false) &&
+      !(this.itemPickupSystem?.isBusy() ?? false) &&
+      !(this.abilityRuntime?.picker?.isOpen() ?? false) &&
+      !(this.fieldTargetMode?.isActive() ?? false) &&
+      !isSlotPickerOpen() &&
+      !(this.cameraManager?.isFading() ?? false)
   }
 
   private setActiveInputMode(mode: ActiveInputMode): void {
