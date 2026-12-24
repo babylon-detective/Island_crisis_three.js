@@ -1028,6 +1028,7 @@ export class DebugGUIManager {
     folder.add(params, 'frontDist', 1, 10, 0.1).name('Front Distance')
     folder.add(params, 'bodyCenter', 0, 3, 0.05).name('Body Center Y')
     folder.add(params, 'fov', 20, 90, 1).name('FOV')
+    if ('occlusionEnabled' in cam) folder.add(cam, 'occlusionEnabled').name('Occlusion (dialogue + battle)')
 
     this.addPrintButton(folder, '\uD83D\uDCFD\uFE0F Dialogue Camera', () => params)
     folder.close()
@@ -1042,6 +1043,8 @@ export class DebugGUIManager {
     const modeProxy = { mobileMode: battleCtrl.mobileModeActive }
     folder.add(modeProxy, 'mobileMode').name('\uD83D\uDCF1 Mobile Camera Mode')
       .onChange((v: boolean) => battleCtrl.setMobileMode(v))
+    const camMgr = this.systems.cameraManager
+    if (camMgr && 'occlusionEnabled' in camMgr) folder.add(camMgr, 'occlusionEnabled').name('Occlusion (dialogue + battle)')
 
     const shots: BattleShotType[] = [
       'menuIdle', 'attackerFocus', 'strikeImpact', 'targetReaction',

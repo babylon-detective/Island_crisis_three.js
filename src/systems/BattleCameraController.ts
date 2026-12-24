@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import type { CameraOcclusion, ShotSolution } from './CameraOcclusion'
 
 // ============================================================================
 // BATTLE CAMERA CONTROLLER
@@ -126,6 +127,29 @@ export const SHOT_PARAMS_MOBILE: Record<BattleShotType, ShotParams> = {
   enemyCloseUp:   { posAnchor: 'enemy',  fwdOffset:  2.2, sideOffset:   0.8, heightOffset: 1.3, lookAnchor: 'enemy',  lookFwdOffset: 0, lookSideOffset: 0, lookHeightOffset: 1.0,  fov: 40 },
 }
 
+/**
+ * Who each shot must keep in view (CameraOcclusion). 'player' is the party
+ * anchor, 'enemy' the enemy anchor, 'both' frames the pair.
+ */
+export const SHOT_SUBJECTS: Record<BattleShotType, 'player' | 'enemy' | 'both'> = {
+  menuIdle: 'both',
+  attackerFocus: 'player',
+  strikeImpact: 'both',
+  targetReaction: 'enemy',
+  enemyFocus: 'enemy',
+  playerReaction: 'player',
+  deathHold: 'enemy',
+  victoryPose: 'player',
+  wideAction: 'both',
+  overShoulder: 'enemy',
+  establishing: 'both',
+  playerCloseUp: 'player',
+  enemyCloseUp: 'enemy',
+}
+
+/** Seconds between checks for characters that walked into a held shot. */
+const ACTOR_RECHECK_INTERVAL = 0.2
+
 /** True on touch-primary (coarse pointer) devices — phones and tablets, not mouse/trackpad laptops. */
 function hasCoarsePointer(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
@@ -202,9 +226,20 @@ export class BattleCameraController {
   // set explicitly (debug GUI) to force a mode regardless of the current device/rotation.
   private mobileModeOverride: boolean | null = null
 
+  // Occlusion (CameraOcclusion): keeps each shot's subjects in view
+  private occlusion: CameraOcclusion | null = null
+  /** Actor ids the current shots frame (never hidden, never blockers). */
+  private focusIds: string[] = []
+  /** Shot type on screen, for the hold-time recheck. */
+  private onScreenType: BattleShotType | null = null
+  private recheckTimer = 0
+
   constructor(camera: THREE.PerspectiveCamera) {
     this.camera = camera
   }
+
+  /** Wire the shared occlusion check (CameraManager does this). */
+  setOcclusion(occlusion: CameraOcclusion): void { this.occlusion = occlusion }
 
   // ============================================================================
   // PUBLIC API
@@ -225,8 +260,12 @@ export class BattleCameraController {
 
   private retargetFollowUp: { shot: BattleShotType; wait: number; duration: number } | null = null
 
-  /** Set the fixed battle positions (exactly 8 units apart). */
-  setBattlePositions(player: THREE.Vector3, enemy: THREE.Vector3): void {
+  /**
+   * Set the battle anchor positions. `focusIds` names the actors standing at
+   * them (party actor, enemy); they are never treated as blockers.
+   */
+  setBattlePositions(player: THREE.Vector3, enemy: THREE.Vector3, focusIds?: string[]): void {
+    if (focusIds) this.focusIds = focusIds.filter(Boolean)
     this.positions.player.copy(player)
     this.positions.enemy.copy(enemy)
     this.midpoint.lerpVectors(player, enemy, 0.5)
@@ -256,6 +295,9 @@ export class BattleCameraController {
     this.currentShot = null
     this.openingActive = false
     this.openingCompleteCallback = null
+    this.onScreenType = null
+    this.focusIds = []
+    this.occlusion?.clearHidden()
   }
 
   /** Every battle opens on the wideAction establishing shot, held briefly, then settles on attackerFocus. */
@@ -296,14 +338,15 @@ export class BattleCameraController {
    * Cancels any in-progress tween.
    */
   tweenTo(type: BattleShotType, duration: number): void {
-    const { pos, lookAt } = this.computeShotPosAndLookAt(type)
+    const { pose, hide } = this.solveShot(type)
+    this.enterShot(type, hide)
     this.tweenState = {
       startPos: this.camera.position.clone(),
       startLookAt: this.currentLookAt.clone(),
-      targetPos: pos,
-      targetLookAt: lookAt,
+      targetPos: pose.pos,
+      targetLookAt: pose.lookAt,
       startFov: this.camera.fov,
-      targetFov: this.paramsFor(type).fov,
+      targetFov: pose.fov,
       duration: Math.max(duration, 0.01),
       elapsed: 0,
     }
@@ -318,9 +361,9 @@ export class BattleCameraController {
   retarget(
     player: THREE.Vector3,
     enemy: THREE.Vector3,
-    opts: { focusShot?: BattleShotType; returnShot?: BattleShotType | null; duration?: number; hold?: number } = {},
+    opts: { focusShot?: BattleShotType; returnShot?: BattleShotType | null; duration?: number; hold?: number; focusIds?: string[] } = {},
   ): void {
-    this.setBattlePositions(player, enemy)
+    this.setBattlePositions(player, enemy, opts.focusIds)
     const duration = opts.duration ?? 0.4
     this.tweenTo(opts.focusShot ?? 'targetReaction', duration)
     this.retargetFollowUp = opts.returnShot
@@ -331,10 +374,12 @@ export class BattleCameraController {
   /** Immediately hard-cut to a shot type (no interpolation). */
   cutTo(type: BattleShotType, fovOverride?: number): void {
     this.retargetFollowUp = null
-    const { pos, lookAt } = this.computeShotPosAndLookAt(type)
+    const { pose, hide } = this.solveShot(type)
+    const { pos, lookAt } = pose
+    this.enterShot(type, hide)
     this.camera.position.copy(pos)
     this.camera.lookAt(lookAt)
-    const fov = fovOverride ?? this.paramsFor(type).fov
+    const fov = fovOverride ?? pose.fov
     if (this.camera.fov !== fov) {
       this.camera.fov = fov
       this.camera.updateProjectionMatrix()
@@ -412,6 +457,7 @@ export class BattleCameraController {
       const eased = easeOutCubic(t)
       this.currentPos.lerpVectors(this.tweenState.startPos, this.tweenState.targetPos, eased)
       this.currentLookAt.lerpVectors(this.tweenState.startLookAt, this.tweenState.targetLookAt, eased)
+      this.guardMovingCamera()
       this.camera.position.copy(this.currentPos)
       this.camera.lookAt(this.currentLookAt)
       const fov = THREE.MathUtils.lerp(this.tweenState.startFov, this.tweenState.targetFov, eased)
@@ -435,10 +481,12 @@ export class BattleCameraController {
         const eased = easeOutCubic(t)
         this.currentPos.lerpVectors(this.shotStartPos, this.targetPos, eased)
         this.currentLookAt.lerpVectors(this.shotStartLookAt, this.targetLookAt, eased)
+        this.guardMovingCamera()
         this.camera.position.copy(this.currentPos)
         this.camera.lookAt(this.currentLookAt)
       }
       // (Hard-cut shots already placed the camera in advanceQueue.)
+      else this.recheckHeldShot(deltaTime)
 
       if (t >= 1) {
         const cb = this.currentShot.onComplete
@@ -449,6 +497,9 @@ export class BattleCameraController {
     } else if (this.queue.length > 0) {
       // Recover orphaned queue (e.g. opening cinematic overwrote currentShot)
       this.advanceQueue()
+    } else {
+      // Idle on a cut (command phase): characters can still step into frame
+      this.recheckHeldShot(deltaTime)
     }
   }
 
@@ -492,13 +543,14 @@ export class BattleCameraController {
     this.currentShot = shot
     this.shotElapsed = 0
 
-    // Compute target for the new shot
-    const computed = this.computeShotPosAndLookAt(shot.type)
+    // Compute target for the new shot (occlusion-solved)
+    const { pose: computed, hide } = this.solveShot(shot.type)
+    this.enterShot(shot.type, hide)
     this.targetPos.copy(computed.pos)
     this.targetLookAt.copy(computed.lookAt)
 
     // Apply FOV
-    const fov = shot.fov ?? this.paramsFor(shot.type).fov
+    const fov = shot.fov ?? computed.fov
     if (this.camera.fov !== fov) {
       this.camera.fov = fov
       this.camera.updateProjectionMatrix()
@@ -519,6 +571,81 @@ export class BattleCameraController {
 
     shot.onStart?.()
   }
+
+  // ============================================================================
+  // OCCLUSION
+  // ============================================================================
+
+  /** Chest and head points of a shot's subjects (player anchor = capsule centre, enemy anchor = feet). */
+  private subjectPoints(type: BattleShotType): { points: THREE.Vector3[]; pivot: THREE.Vector3 } {
+    const who = SHOT_SUBJECTS[type] ?? 'both'
+    const p = this.positions.player
+    const e = this.positions.enemy
+    const pChest = new THREE.Vector3(p.x, p.y + 0.3, p.z)
+    const pHead = new THREE.Vector3(p.x, p.y + 0.75, p.z)
+    const eChest = new THREE.Vector3(e.x, e.y + 1.2, e.z)
+    const eHead = new THREE.Vector3(e.x, e.y + 1.65, e.z)
+    if (who === 'player') return { points: [pChest, pHead], pivot: pChest.clone() }
+    if (who === 'enemy') return { points: [eChest, eHead], pivot: eChest.clone() }
+    return { points: [pChest, pHead, eChest, eHead], pivot: pChest.clone().lerp(eChest, 0.5) }
+  }
+
+  /** Authored pose for a shot, run through the occlusion solver. */
+  solveShot(type: BattleShotType): ShotSolution {
+    const { pos, lookAt } = this.computeShotPosAndLookAt(type)
+    const pose = { pos, lookAt, fov: this.paramsFor(type).fov }
+    if (!this.occlusion) return { pose, status: 'clear', hide: [], reason: 'no occlusion' }
+    const { points, pivot } = this.subjectPoints(type)
+    const solution = this.occlusion.solve({
+      pose, subjects: points, pivot, exclude: this.focusIds, mirrorAxis: this.forward,
+    })
+    return solution
+  }
+
+  /** A new shot is on screen: swap the hidden set and restart the hold recheck. */
+  private enterShot(type: BattleShotType, hide: string[]): void {
+    this.onScreenType = type
+    this.recheckTimer = 0
+    this.occlusion?.setHidden(hide)
+  }
+
+  /** Every frame of a camera move: keep walls out of the path, hide characters crossing it. */
+  private guardMovingCamera(): void {
+    if (!this.occlusion?.enabled || !this.onScreenType) return
+    const { points } = this.subjectPoints(this.onScreenType)
+    this.occlusion.clampToLevel(points[0], this.currentPos)
+    const blockers = this.occlusion.actorBlockers(this.currentPos, points, this.focusIds)
+    if (blockers.length) this.occlusion.addHidden(blockers)
+  }
+
+  /**
+   * While a cut holds, actors can move (an attacker jumps to its target, a
+   * bystander steps in). Hide anyone who now blocks; never move the camera,
+   * so a held shot does not jitter.
+   */
+  private recheckHeldShot(dt: number): void {
+    if (!this.occlusion?.enabled || !this.onScreenType) return
+    this.recheckTimer -= dt
+    if (this.recheckTimer > 0) return
+    this.recheckTimer = ACTOR_RECHECK_INTERVAL
+    const { points } = this.subjectPoints(this.onScreenType)
+    const blockers = this.occlusion.actorBlockers(this.camera.position, points, this.focusIds)
+    if (blockers.length) this.occlusion.addHidden(blockers)
+  }
+
+  /** Solve every shot type for the current positions (cameraShotReport). Hides nothing. */
+  reportShots(): Array<{ shot: BattleShotType; status: string; reason: string; hide: string; ms: string }> {
+    const rows: Array<{ shot: BattleShotType; status: string; reason: string; hide: string; ms: string }> = []
+    for (const type of Object.keys(SHOT_SUBJECTS) as BattleShotType[]) {
+      const t0 = performance.now()
+      const s = this.solveShot(type)
+      const ms = (performance.now() - t0).toFixed(2)
+      rows.push({ shot: type, status: s.status, reason: s.reason, hide: s.hide.join(', '), ms })
+    }
+    return rows
+  }
+
+  getFocusIds(): string[] { return [...this.focusIds] }
 
   // ============================================================================
   // SHOT TYPE COMPUTATION

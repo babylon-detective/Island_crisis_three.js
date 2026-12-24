@@ -984,7 +984,7 @@ export class BattleSystem {
     this.syncTargetMarker(false)
     if (this.cameraManager && this.battlePlayerPos && this.battleEnemyPos) {
       console.log(`⚔️ Battle start: npc=${npcId}, trigger=${trigger}, party=${this.partyIds.join(',')}, cluster=${this.clusterNpcIds.length}, initiative=${this.initiative} (${partyInit.toFixed(1)} vs ${enemyInit.toFixed(1)})`)
-      this.cameraManager.enterBattleMode(this.battlePlayerPos, this.battleEnemyPos)
+      this.cameraManager.enterBattleMode(this.battlePlayerPos, this.battleEnemyPos, ['player', this.activeNpcId ?? npcId])
     }
 
     // The first round starts once the opening cinematic has played (see update()).
@@ -1086,7 +1086,7 @@ export class BattleSystem {
     this.autoMenu = null
     this.battlePlayerPos = this.anchorOf(id)
     if (this.cameraManager?.isInBattleMode() && this.battlePlayerPos && this.battleEnemyPos) {
-      this.cameraManager.updateBattlePositions(this.battlePlayerPos, this.battleEnemyPos)
+      this.cameraManager.updateBattlePositions(this.battlePlayerPos, this.battleEnemyPos, this.focusIdsFor(id, this.activeNpcId))
       if (!this.isOpeningCinematicPlaying()) this.cameraManager.battleCutTo('attackerFocus')
     }
     // Round 1 keeps the initiative line until the first command is chosen.
@@ -1415,7 +1415,12 @@ export class BattleSystem {
   private frame(partyId: string, enemyId: string, partyPos?: THREE.Vector3): void {
     const p = this.anchorOf(partyId, partyPos)
     const e = this.homeOf(enemyId)
-    if (p && e) this.cameraManager?.updateBattlePositions(p, e)
+    if (p && e) this.cameraManager?.updateBattlePositions(p, e, this.focusIdsFor(partyId, enemyId))
+  }
+
+  /** Actor ids at the battle camera's two anchors (shot subjects: never hidden, never blockers). */
+  private focusIdsFor(partyId: string, enemyId: string | null): string[] {
+    return enemyId ? [this.animIdOf(partyId), enemyId] : [this.animIdOf(partyId)]
   }
 
   // ── Party actions ────────────────────────────────────────────────────────
@@ -2807,12 +2812,13 @@ export class BattleSystem {
         // In target select the camera stays on the candidate; on the action bar it returns to the player.
         this.cameraManager.getBattleCameraController().retarget(this.battlePlayerPos, this.battleEnemyPos, {
           focusShot: 'targetReaction',
+          focusIds: this.focusIdsFor(this.currentMemberId() ?? 'player', selectedId),
           returnShot: this.selectStep === 'target' ? null : 'attackerFocus',
           duration: 0.4,
           hold: 0.3,
         })
       } else {
-        this.cameraManager.updateBattlePositions(this.battlePlayerPos, this.battleEnemyPos)
+        this.cameraManager.updateBattlePositions(this.battlePlayerPos, this.battleEnemyPos, this.focusIdsFor(this.currentMemberId() ?? 'player', selectedId))
       }
     }
     this.syncTargetMarker(animated)

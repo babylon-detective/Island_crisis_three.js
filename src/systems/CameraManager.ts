@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { BattleCameraController } from './BattleCameraController'
 import { GAMEPAD_LOOK } from './GamepadLook'
+import { CameraOcclusion, type OcclusionActor, type ShotSolution } from './CameraOcclusion'
 import type { BattleShotType, BattleCameraShot } from './BattleCameraController'
 
 export type CameraMode = 'thirdperson' | 'dialogue' | 'battle' | 'menu'
@@ -161,6 +162,8 @@ export class CameraManager {
   // Camera collision
   private cameraRaycaster: THREE.Raycaster = new THREE.Raycaster()
   private collisionMeshes: THREE.Object3D[] = []
+  /** Dialogue / battle shot occlusion (same level meshes as the field camera, plus characters). */
+  private occlusion: CameraOcclusion = new CameraOcclusion(() => this.collisionMeshes)
 
   // Dialogue camera state
   private priorMode: InternalCameraMode = 'thirdperson'
@@ -174,6 +177,11 @@ export class CameraManager {
   } | null = null
   /** Seconds for the dialogue target-change sweep (debug-tunable). */
   public dialogueSweepDuration = 0.5
+  /** Subjects and exclusions of the current dialogue shot (occlusion checks). */
+  private dialogueSubjects: THREE.Vector3[] = []
+  private dialogueExclude: string[] = []
+  private dialogueRecheckTimer = 0
+  private lastDialogueSolution: ShotSolution | null = null
 
   /** Tunable dialogue camera parameters (exposed via Debug GUI). */
   public dialogueCameraParams = {
@@ -234,6 +242,7 @@ export class CameraManager {
 
     this.initializeCameras()
     this.battleCameraController = new BattleCameraController(this.battleCamera)
+    this.battleCameraController.setOcclusion(this.occlusion)
     this.initializeControls()
     this.initializePlayerSpotlight()
     this.setupEventListeners()
@@ -455,6 +464,8 @@ export class CameraManager {
 
     this.applyPlayerMeshVisibility(mode)
     if (mode !== 'dialogue' && mode !== 'battle') {
+      // Characters hidden for a dialogue / battle shot come back with gameplay
+      this.occlusion.clearHidden()
       this.forceClearFadeOverlay(`setActiveCamera:${mode}`)
     }
     console.log(`📷 Active camera set: mode=${mode}, camera=${this.currentCamera.name}, gameplayMode=${this.gameplayMode}, pointerLock=${requestPointerLock}`)
@@ -658,7 +669,8 @@ export class CameraManager {
       this.updateThirdPersonCamera(deltaTime)
     } else if (this.currentMode === 'dialogue') {
       // Static — position set during enterDialogueMode; animated only while sweeping to another NPC
-      this.updateDialogueSweep(deltaTime)
+      if (this.dialogueSweep) this.updateDialogueSweep(deltaTime)
+      else this.recheckDialogueShot(deltaTime)
     } else if (this.currentMode === 'battle') {
       // Battle camera controller drives the camera
       this.battleCameraController.update(deltaTime)
@@ -1067,7 +1079,7 @@ export class CameraManager {
   // DIALOGUE CAMERA
   // ============================================================================
 
-  public enterDialogueMode(npcPosition: THREE.Vector3, npcRotation: number): void {
+  public enterDialogueMode(npcPosition: THREE.Vector3, npcRotation: number, npcId?: string): void {
     this.priorMode =
       this.currentMode === 'dialogue' || this.currentMode === 'battle'
         ? this.gameplayMode
@@ -1084,12 +1096,15 @@ export class CameraManager {
 
     this.dialogueTargetLookAt.copy(npcPosition)
     this.dialogueTargetLookAt.y += bodyCenter
+    const npcFeet = npcPosition.clone()
 
     this.fadeTransition(
       0.3,
       () => {
         this.setPlayerMeshRenderSuppressed('dialogue', true)
-        this.dialogueCamera.fov = fov
+        // Solve at the cut (actors may have moved during the fade-out)
+        const solved = this.solveDialogueShot(npcFeet, npcId, fov)
+        this.dialogueCamera.fov = solved.fov
         this.dialogueCamera.updateProjectionMatrix()
         this.dialogueCamera.position.copy(this.dialogueTargetPos)
         this.dialogueCamera.lookAt(this.dialogueTargetLookAt)
@@ -1114,6 +1129,9 @@ export class CameraManager {
       0.3,
       () => {
         this.setPlayerMeshRenderSuppressed('dialogue', false)
+        this.occlusion.clearHidden()
+        this.dialogueSubjects = []
+        this.lastDialogueSolution = null
         this.switchCamera(resumeMode as CameraMode, true)
         this.requestModalRecovery('exit-dialogue')
         console.log(`📷 Dialogue camera exited: resumed=${resumeMode}, current=${this.currentMode}`)
@@ -1128,7 +1146,7 @@ export class CameraManager {
    * without triggering a full fade transition. Used when cycling through
    * a cluster of NPCs during dialogue.
    */
-  public updateDialogueTarget(npcPosition: THREE.Vector3, npcRotation: number): void {
+  public updateDialogueTarget(npcPosition: THREE.Vector3, npcRotation: number, npcId?: string): void {
     if (this.currentMode !== 'dialogue') return
 
     const npcForward = new THREE.Vector3(Math.sin(npcRotation), 0, Math.cos(npcRotation))
@@ -1142,7 +1160,8 @@ export class CameraManager {
     this.dialogueTargetLookAt.copy(npcPosition)
     this.dialogueTargetLookAt.y += bodyCenter
 
-    this.dialogueCamera.fov = fov
+    const solved = this.solveDialogueShot(npcPosition, npcId, fov)
+    this.dialogueCamera.fov = solved.fov
     this.dialogueCamera.updateProjectionMatrix()
     // Sweep from the current framing to the new NPC so the change of speaker reads clearly.
     this.dialogueSweep = {
@@ -1167,9 +1186,93 @@ export class CameraManager {
     const back = pos.clone().sub(this.dialogueLookAtCurrent)
     if (back.lengthSq() > 1e-6) pos.addScaledVector(back.normalize(), lift * 0.6)
     pos.y += lift * 0.25
+    // Keep the sweep path out of walls; hide anyone it passes behind
+    if (this.occlusion.enabled) {
+      this.occlusion.clampToLevel(this.dialogueLookAtCurrent, pos)
+      const subjects = [this.dialogueLookAtCurrent]
+      const blockers = this.occlusion.actorBlockers(pos, subjects, this.dialogueExclude)
+      if (blockers.length) this.occlusion.addHidden(blockers)
+    }
     this.dialogueCamera.position.copy(pos)
     this.dialogueCamera.lookAt(this.dialogueLookAtCurrent)
     if (t >= 1) this.dialogueSweep = null
+  }
+
+  /**
+   * Run the dialogue framing (already in dialogueTargetPos / LookAt) through
+   * the occlusion solver; updates the targets and the hidden set in place.
+   */
+  private solveDialogueShot(npcFeet: THREE.Vector3, npcId: string | undefined, fov: number): { fov: number } {
+    const { bodyCenter } = this.dialogueCameraParams
+    const chest = this.dialogueTargetLookAt.clone()
+    const head = new THREE.Vector3(npcFeet.x, npcFeet.y + Math.max(bodyCenter + 0.6, 1.5), npcFeet.z)
+    this.dialogueSubjects = [chest, head]
+    // The player is hidden in dialogue; the speaker is the subject.
+    this.dialogueExclude = npcId ? [npcId, 'player'] : ['player']
+    const solution = this.occlusion.solve({
+      pose: { pos: this.dialogueTargetPos.clone(), lookAt: this.dialogueTargetLookAt.clone(), fov },
+      subjects: this.dialogueSubjects,
+      pivot: chest,
+      exclude: this.dialogueExclude,
+    })
+    this.lastDialogueSolution = solution
+    this.dialogueTargetPos.copy(solution.pose.pos)
+    this.dialogueTargetLookAt.copy(solution.pose.lookAt)
+    this.occlusion.setHidden(solution.hide)
+    this.dialogueRecheckTimer = 0
+    if (solution.status !== 'clear') console.log(`📷 Dialogue shot ${solution.status}: ${solution.reason}`)
+    return { fov: solution.pose.fov }
+  }
+
+  /** While a dialogue shot holds, hide any character that steps into the line of sight. */
+  private recheckDialogueShot(dt: number): void {
+    if (!this.occlusion.enabled || this.dialogueSubjects.length === 0) return
+    this.dialogueRecheckTimer -= dt
+    if (this.dialogueRecheckTimer > 0) return
+    this.dialogueRecheckTimer = 0.25
+    const blockers = this.occlusion.actorBlockers(this.dialogueCamera.position, this.dialogueSubjects, this.dialogueExclude)
+    if (blockers.length) this.occlusion.addHidden(blockers)
+  }
+
+  // ============================================================================
+  // SHOT OCCLUSION (dialogue + battle)
+  // ============================================================================
+
+  /** Characters that can block (or be hidden from) dialogue and battle shots. */
+  public setOcclusionActorProvider(provider: () => OcclusionActor[]): void {
+    this.occlusion.setActorProvider(provider)
+  }
+
+  public get occlusionEnabled(): boolean {
+    return this.occlusion.enabled
+  }
+
+  public set occlusionEnabled(on: boolean) {
+    this.occlusion.enabled = on
+    if (!on) this.occlusion.clearHidden()
+    console.log(`📷 Shot occlusion ${on ? 'ON' : 'OFF'} (applies from the next cut)`)
+  }
+
+  /** Show any character hidden for the current shot (e.g. before a full-scene showcase). */
+  public clearShotHides(): void {
+    this.occlusion.clearHidden()
+  }
+
+  /** Status of the current dialogue shot, or of every battle shot for the current positions. */
+  public getShotReport(): { mode: string; rows: Array<Record<string, string>>; hidden: string[] } {
+    const hidden = this.occlusion.getHiddenIds()
+    if (this.currentMode === 'battle') {
+      return { mode: 'battle', rows: this.battleCameraController.reportShots(), hidden }
+    }
+    if (this.currentMode === 'dialogue') {
+      const s = this.lastDialogueSolution
+      return {
+        mode: 'dialogue',
+        rows: s ? [{ shot: 'dialogue', status: s.status, reason: s.reason, hide: s.hide.join(', ') }] : [],
+        hidden,
+      }
+    }
+    return { mode: this.currentMode, rows: [], hidden }
   }
 
   // ============================================================================
@@ -1181,7 +1284,7 @@ export class CameraManager {
    * White-flash transition → wideAction establishing shot → attackerFocus.
    * Positions should already be staged to 8 units apart by BattleSystem.
    */
-  public enterBattleMode(playerPosition: THREE.Vector3, npcPosition: THREE.Vector3): void {
+  public enterBattleMode(playerPosition: THREE.Vector3, npcPosition: THREE.Vector3, focusIds?: string[]): void {
     this.priorMode =
       this.currentMode === 'dialogue' || this.currentMode === 'battle'
         ? this.gameplayMode
@@ -1189,7 +1292,7 @@ export class CameraManager {
     console.log(`📷 Battle enter requested: current=${this.currentMode}, prior=${this.priorMode}, gameplay=${this.gameplayMode}`)
 
     // Configure the battle camera controller with combatant positions
-    this.battleCameraController.setBattlePositions(playerPosition, npcPosition)
+    this.battleCameraController.setBattlePositions(playerPosition, npcPosition, focusIds)
 
     this.flashTransition(0.25, () => {
       // Switch to battle camera
@@ -1293,8 +1396,8 @@ export class CameraManager {
   /**
    * Update battle positions (e.g. after player teleports for attack).
    */
-  public updateBattlePositions(player: THREE.Vector3, enemy: THREE.Vector3): void {
-    this.battleCameraController.setBattlePositions(player, enemy)
+  public updateBattlePositions(player: THREE.Vector3, enemy: THREE.Vector3, focusIds?: string[]): void {
+    this.battleCameraController.setBattlePositions(player, enemy, focusIds)
   }
 
   // ============================================================================

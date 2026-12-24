@@ -11,6 +11,7 @@ import { AnimationSystem } from './systems/AnimationSystem'
 import { ConsoleCommands } from './systems/ConsoleCommands'
 import { CollisionSystem } from './systems/CollisionSystem'
 import { CameraManager } from './systems/CameraManager'
+import type { OcclusionActor } from './systems/CameraOcclusion'
 import { PlayerController } from './systems/PlayerController'
 import { ParameterManager } from './systems/ParameterManager'
 import { ParameterGUI } from './systems/ParameterGUI'
@@ -1521,6 +1522,22 @@ class IntegratedThreeJSApp {
       for (const npc of this.npcSystem.getAllNPCs()) {
         this.distanceLOD.registerNPC(npc.model)
       }
+
+      // Characters that can block a dialogue / battle shot (CameraOcclusion)
+      const occlusionPlayerFeet = new THREE.Vector3()
+      this.cameraManager.setOcclusionActorProvider(() => {
+        const actors: OcclusionActor[] = []
+        if (this.playerController) {
+          occlusionPlayerFeet.copy(this.playerController.getPosition())
+          occlusionPlayerFeet.y -= 0.9 // capsule centre → feet
+          actors.push({ id: 'player', feet: occlusionPlayerFeet, object: this.playerController.getMesh() })
+        }
+        for (const npc of this.npcSystem?.getAllNPCs() ?? []) {
+          if (this.npcSystem?.isDefeated(npc.id)) continue
+          actors.push({ id: npc.id, feet: npc.position, object: npc.model })
+        }
+        return actors
+      })
 
       // Give PlayerController awareness of NPCs and scene objects for tap-to-navigate.
       this.playerController.setNPCSystem(this.npcSystem)

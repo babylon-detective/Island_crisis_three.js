@@ -77,6 +77,28 @@ Key edited files:
 - Any code that previously referenced `establishing`, `playerCloseUp`, `enemyCloseUp` will continue to work — those names are still accepted (aliases). Prefer the new semantic names when authoring new sequences.
 - If you previously relied on lerped camera motion between shots, explicitly set `hardCut: false` on the `BattleCameraShot` and ensure durations accommodate interpolation.
 
+**Occlusion (dialogue and battle)**
+
+Dialogue and battle shots are authored as fixed offsets, so on their own they can end up behind a wall, under terrain, or behind a character. `src/systems/CameraOcclusion.ts` checks every shot before it goes on screen. The field camera keeps its own per-frame pull-in in `CameraManager.updateThirdPersonCamera`.
+
+- **What blocks a shot:** the camera collision meshes the field camera uses (level visible and `COL_*` meshes, scene objects, climb platforms), plus a 0.35 m × 1.8 m capsule for each character. Skinned-mesh raycasts hit the bind pose, so characters use capsules.
+- **What must be visible:** the chest and head of each subject. `SHOT_SUBJECTS` in `BattleCameraController.ts` sets the subject of each shot: the party anchor (`attackerFocus`, `playerReaction`, `victoryPose`), the enemy (`targetReaction`, `enemyFocus`, `deathHold`, `overShoulder`), or both (`menuIdle`, `wideAction`, `strikeImpact`). In dialogue the subject is the speaker.
+- **Focus actors:** `BattleSystem` passes the ids of the two framed actors (`focusIdsFor`) through `updateBattlePositions` / `enterBattleMode` / `retarget`. In dialogue these are the speaker and the player. Focus actors are never blockers and are never hidden.
+- **Search order** (`CameraOcclusion.solve`):
+  1. the authored pose;
+  2. turns of ±15°, ±30° and ±50° around the subject;
+  3. the same turns raised 0.6 m;
+  4. the mirrored side of the line of action (battle only), with turns;
+  5. pulling in toward the subject, with the FOV widened so the subject keeps its size (capped at 75°).
+
+  A pose that is clear of level geometry but not of characters is used with those characters hidden. If nothing is clear, the authored pose is kept and the shot reports `blocked`.
+- **Hiding:** a character is hidden by moving its object tree to render layer 30, so it also stops casting a shadow. Render layers don't interfere with `visible`, which DistanceLOD and the victory screen also set. Hidden characters are replaced at each new shot and restored when the camera leaves dialogue or battle (including menu and victory).
+- **During a shot:** tweens, `hardCut: false` shots and the dialogue ◀▶ sweep pull in before walls every frame. Any character crossing the line of sight is hidden. A held cut is rechecked every 0.2 s (0.25 s in dialogue), but only to hide characters that step in (for example an attacker jumping to its target), never to move the camera, so held shots don't jitter.
+- **Debugging:**
+  - Use `cameraOcclusion(false)` / `cameraOcclusion(true)`, or the *Occlusion* checkbox in the debug editor's Battle Camera and Dialogue Camera folders, to compare against the authored shots.
+  - `cameraShotReport()` prints, for the current battle positions, each shot's status (`clear` / `adjusted` / `hidden` / `blocked`), the candidate it used, who it hides and how long the solve took. In dialogue it prints the current shot.
+- Battle staging still places the fighters 8 units apart without checking walls. Very tight spots can still report `blocked`.
+
 **Testing & QA**
 
 - Playthrough checklist:
@@ -85,6 +107,7 @@ Key edited files:
   - Trigger an enemy attack — verify: `enemyFocus` → `playerReaction` → `menuIdle`.
   - Test skip behavior: rapid taps while camera is busy should invoke `skipSequence()` and return to `menuIdle`.
   - Test magic/AOE skills with `wideAction` to ensure effects remain readable.
+  - Fight next to a wall, under trees and indoors with a full party and several enemies, then run `cameraShotReport()`: no shot should be `blocked` in open areas, and hidden allies or bystanders must reappear after the battle (skip, escape, victory, defeat).
 
 **Notes for Designers / Animators**
 

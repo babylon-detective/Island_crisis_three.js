@@ -471,6 +471,28 @@ export class ConsoleCommands {
     }
   }
 
+  /** Turn dialogue / battle shot occlusion on or off (no argument: report the state). */
+  public cameraOcclusion(on?: boolean): boolean {
+    const cm = (this.app as any).cameraManager
+    if (!cm) { console.warn('⚠️ CameraManager not available'); return false }
+    if (typeof on === 'boolean') cm.occlusionEnabled = on
+    else console.log(`📷 Shot occlusion is ${cm.occlusionEnabled ? 'ON' : 'OFF'}`)
+    return cm.occlusionEnabled
+  }
+
+  /** Print how each dialogue / battle shot resolves against the level and characters. */
+  public cameraShotReport(): void {
+    const cm = (this.app as any).cameraManager
+    if (!cm) { console.warn('⚠️ CameraManager not available'); return }
+    const report = cm.getShotReport()
+    if (report.rows.length === 0) {
+      console.log(`📷 No dialogue / battle shot to report (camera mode: ${report.mode}). Start a dialogue or battle first.`)
+      return
+    }
+    console.log(`📷 Shot report (${report.mode}, occlusion ${cm.occlusionEnabled ? 'ON' : 'OFF'}) — hidden now: ${report.hidden.join(', ') || 'none'}`)
+    console.table(report.rows)
+  }
+
   public getCameraMode(): string {
     if ((this.app as any).cameraManager) {
       const cameraManager = (this.app as any).cameraManager
@@ -939,6 +961,8 @@ export class ConsoleCommands {
 - switchCamera('thirdperson'/'dialogue'/'battle'/'freeview')  - Switch camera mode
 - getCameraMode()                  - Get current camera mode
 - getCameraInfo()                  - Show detailed camera info
+- cameraOcclusion(true/false)      - Dialogue / battle shot occlusion on/off (no arg = show)
+- cameraShotReport()               - Dialogue / battle shots: clear, adjusted, hidden or blocked
 
 🎮 PLAYER CONTROLLER:
 - setPlayerPosition(x, y, z)       - Set player position
@@ -1131,6 +1155,8 @@ export class ConsoleCommands {
     win.switchCamera = (mode: 'thirdperson' | 'dialogue' | 'battle' | 'freeview') => this.switchCamera(mode)
     win.getCameraMode = () => this.getCameraMode()
     win.getCameraInfo = () => this.getCameraInfo()
+    win.cameraOcclusion = (on?: boolean) => this.cameraOcclusion(on)
+    win.cameraShotReport = () => this.cameraShotReport()
     
     // Player Controller Commands
     win.setPlayerPosition = (x: number, y: number, z: number) => this.setPlayerPosition(x, y, z)

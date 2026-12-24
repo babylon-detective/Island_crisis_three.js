@@ -125,6 +125,16 @@ walking under arches remain impossible until 1.3 is done.
   `CameraManager.dispose()` removes listeners with fresh `.bind(this)` closures,
   so **its listeners are never actually removed** (~L329–359 vs L1267–1271).
 
+### 2.1a Status (December 2026)
+
+* **Occlusion-aware placement (2.2 item 1) is done.** `CameraOcclusion` checks dialogue and battle shots against the level meshes and character capsules. It tries nearby angles, the mirrored side and a pull-in with a wider FOV, then hides any character in the way for that shot. It hides rather than dither-fades, and there is no shader change. See `docs/BATTLE_CAMERA.md` → Occlusion.
+* **The NPC-to-NPC dialogue switch is no longer a teleport.** It is an eased sweep (`dialogueSweepDuration`).
+* **Still open:**
+  * the unified `ShotDirector` request API;
+  * hard-freezing participants and making bystanders yield;
+  * the minimum-visual-delta / 180° rules;
+  * wall-aware battle staging.
+
 ### 2.2 Recommended design: `ShotDirector`
 
 Introduce a small `ShotDirector` that sits between the dialogue and battle

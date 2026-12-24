@@ -407,7 +407,7 @@ export class DialogueManager {
     const npc = this.npcSystem.getNPC(npcId)
     if (npc && this.cameraManager) {
       console.log(`💬 Dialogue start: npc=${npcId}, cameraModeBefore=${this.cameraManager.getCurrentMode()}`)
-      this.cameraManager.enterDialogueMode(npc.position, npc.rotation)
+      this.cameraManager.enterDialogueMode(npc.position, npc.rotation, npcId)
     }
 
     this.goToNode(tree.startNodeId)
@@ -735,7 +735,7 @@ export class DialogueManager {
     // Update camera to face the new NPC (smooth update, no fade)
     const npc = this.npcSystem.getNPC(newNpcId)
     if (npc && this.cameraManager) {
-      this.cameraManager.updateDialogueTarget(npc.position, npc.rotation)
+      this.cameraManager.updateDialogueTarget(npc.position, npc.rotation, newNpcId)
     }
 
     this.goToNode(tree.startNodeId)
