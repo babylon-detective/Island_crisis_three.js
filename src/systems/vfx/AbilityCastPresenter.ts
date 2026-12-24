@@ -5,6 +5,7 @@
  *     spell_enter ─ charge aura ("concentrating")
  *     spell_idle  ─ hold while the aura peaks
  *     spell_shoot ─ release: projectile / beam / area ring / self glow
+ *                   (layered elemental spells play their own timeline instead)
  *     impact      ─ burst / heal sparkles / ground ring  → onImpact()
  *     spell_exit → idle                                  → onDone()
  *   shot   (ranged weapon ATK)   pistol_aim → pistol_shoot + tracer → impact
@@ -18,8 +19,9 @@
 import * as THREE from 'three'
 import type { CharacterAnimationSystem } from '../CharacterAnimationSystem'
 import type { AbilityDefinition } from '../abilities/AbilityTypes'
-import type { VFXSystem, VFXColors } from './VFXSystem'
+import type { VFXSystem, VFXColors, VFXHandle } from './VFXSystem'
 import { getAbilityVFX } from './AbilityVFXTable'
+import { spellHitAt } from './spells/SpellEffects'
 
 export interface CastPresenterDeps {
   vfx: VFXSystem
@@ -41,6 +43,10 @@ export interface SpellRequest {
   facing?: THREE.Vector3
   /** Impact points (chest height). Empty → the effect lands on the caster. */
   targets: THREE.Vector3[]
+  /** How far each target point sits above the ground (default 1). */
+  targetHeight?: number
+  /** Ground under the caster, when `casterPos` is the body centre instead. */
+  casterGroundY?: number
   /** Fires at the release beat (battle uses it for the camera cut). */
   onRelease?: () => void
   onImpact: () => void
@@ -92,6 +98,10 @@ export class AbilityCastPresenter {
   private clock = 0
   private onDone: (() => void) | null = null
   private active = false
+  /** Layered spell effects started by this presenter. */
+  private spellHandles: VFXHandle[] = []
+  /** skip() is firing the remaining beats at once: don't start long effects. */
+  private skipping = false
   readonly timings = CAST_TIMINGS
 
   constructor(deps: CastPresenterDeps) {
@@ -123,6 +133,27 @@ export class AbilityCastPresenter {
     vfx.chargeAura(req.casterPos.clone(), colors, releaseAt + 0.15, recipe.scale)
     this.at(t.concentrate, () => this.anim('spell_idle', 0.2))
 
+    if (recipe.spell && targets.length) {
+      const ref = recipe.spell
+      const height = req.targetHeight ?? 1
+      const from = req.casterPos.clone()
+      if (req.casterGroundY !== undefined) from.y = req.casterGroundY
+      const spellHands = this.handsPosition(from, req.facing)
+      this.at(releaseAt, () => {
+        this.anim('spell_shoot', 0.1)
+        req.onRelease?.()
+        if (this.skipping) return
+        this.spellHandles.push(vfx.spells.play(ref, targets.map(p => ({
+          hands: spellHands, chest: p.clone(), ground: p.clone().setY(p.y - height),
+        }))))
+      })
+      this.finishSpell(releaseAt + spellHitAt(ref), () => {
+        if (this.skipping) for (const p of targets) vfx.impactBurst(p, colors, 0.4, 1.1)
+        req.onImpact()
+      })
+      return
+    }
+
     let land = releaseAt
     this.at(releaseAt, () => {
       this.anim('spell_shoot', 0.1)
@@ -145,7 +176,7 @@ export class AbilityCastPresenter {
     })
     land += delivery === 'projectile' ? t.travel : delivery === 'beam' ? t.beamLand : delivery === 'area' ? t.areaLand : t.selfLand
 
-    this.at(land, () => {
+    this.finishSpell(land, () => {
       const points = delivery === 'self' ? [req.casterPos.clone()] : targets
       for (const p of points) {
         if (recipe.impact === 'heal') vfx.healSparkle(delivery === 'self' ? p : p.clone().setY(p.y - 1.0), colors, 1.1)
@@ -156,6 +187,12 @@ export class AbilityCastPresenter {
       }
       req.onImpact()
     })
+  }
+
+  /** Impact beat, then the shared recovery. */
+  private finishSpell(land: number, onLand: () => void): void {
+    const t = this.timings
+    this.at(land, onLand)
     this.at(land + t.recover, () => this.anim('spell_exit', 0.15))
     this.at(land + t.recover + t.exit, () => this.anim('idle', 0.2))
     this.end(land + t.recover + t.exit)
@@ -204,11 +241,14 @@ export class AbilityCastPresenter {
   /** Fire every remaining beat now (rapid-tap skip, battle exit). */
   skip(): void {
     if (!this.active) return
-    this.fireDue(Infinity)
+    this.stopSpells()
+    this.skipping = true
+    try { this.fireDue(Infinity) } finally { this.skipping = false }
   }
 
   /** Drop the timeline without firing remaining beats (scene teardown). */
   cancel(): void {
+    this.stopSpells()
     this.beats = []
     this.onDone = null
     if (this.active && this.casterIsPlayer) this.deps.setPlayerAnimLocked(false)
@@ -218,8 +258,14 @@ export class AbilityCastPresenter {
 
   // ── Internals ────────────────────────────────────────────────────────────
 
+  private stopSpells(): void {
+    for (const h of this.spellHandles) h.stop()
+    this.spellHandles = []
+  }
+
   private begin(onDone?: () => void, casterId?: string): void {
     if (this.active) this.skip()
+    this.spellHandles = this.spellHandles.filter(h => !h.done)
     this.active = true
     this.clock = 0
     this.beats = []

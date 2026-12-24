@@ -558,6 +558,38 @@ Raw GLSL `ShaderMaterial`s (the renderer is `WebGLRenderer`; TSL would need a
 | `beam` | stretched energy cylinder | drain, halt, sleep, mind-read |
 | `targetMarker` | persistent dashed ground ring | selected battle enemy |
 
+### Layered spell effects (magic types and levels)
+
+Elemental attack spells don't use the archetypes above directly. Each magic type
+is a list of timed layers in `src/systems/vfx/spells/<type>.ts`. Every layer names
+the lowest level that has it, and level N plays all layers up to N, so **each
+level is the previous one plus its own additions**.
+
+| Type | Level 1 | Level 2 adds | Level 3 adds | Abilities (level) |
+|---|---|---|---|---|
+| `fire` | flamethrower | circling flames, an implosion | two bigger implosions | fire 1, flare 2, supernova 3 |
+| `thunder` | one bolt | closing arcs, a strike | two bigger strikes | spark 1, plasma 2 |
+| `wind` | slicing gusts | closing funnel, a collapse | two bigger collapses | whirlwind 1 |
+| `frost` | ground frost, small crystals | closing ice ring | encased, then shattered | frost 1, ice 1, ice-2 2 |
+| `tremor` | cracked, jolting slabs | wider ring of slabs, rougher | widest, roughest ring | tremor 1, quake 1, quake-2 2 |
+| `growth` | vines | thick spiked stems | trunk and spiked vines | growth 1 |
+
+* `ABILITY_SPELLS` (`AbilityVFXTable.ts`) maps an ability to a type and level.
+  Levels without an ability can only be previewed.
+* `hitAt` is the final hit: damage or the field reaction resolves there, once.
+  Earlier implosions and strikes are visual only.
+* `SpellKit.ts` holds the building blocks (flame, bolt, funnel, blade, decal,
+  slabs, ice, vines). Slabs, ice and vines are solid and use the scene lighting
+  chunk; they don't cast shadows. Slabs sit on top of the terrain.
+* `VFXSystem.warmUpSpells()` compiles the shaders at load, and one finished
+  material per shader is kept so that three.js doesn't drop the program.
+* `skip()` removes a running spell effect and shows a small burst instead.
+* Preview: Abilities ✨ → Cast & VFX → Spell effects, or `previewSpell('fire', 3)`
+  in the console.
+
+To add a level or a type: add layers (and `hitAt` / `endAt`) to its file, register
+new types in `SPELL_EFFECTS`, then map an ability in `ABILITY_SPELLS`.
+
 `AbilityVFXTable` derives a recipe (delivery + impact + element colours) for
 every ability from its battle/field expression; `OVERRIDES` give signature
 looks to individual verbs.

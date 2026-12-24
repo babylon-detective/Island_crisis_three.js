@@ -1671,6 +1671,7 @@ export class BattleSystem {
         def,
         loop: 'battle',
         casterPos: casterPos.clone(),
+        casterGroundY: this.feetOf(actorId)?.y,
         facing: focus ? this.facingFrom(actorId, focus) : undefined,
         targets,
         onRelease: () => {

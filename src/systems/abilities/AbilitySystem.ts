@@ -702,12 +702,12 @@ export class AbilitySystem {
    * outright (blocked, no target), so the caller can resolve it immediately.
    * `self: true` means the effect lands on the caster.
    */
-  previewFieldTarget(id: string, targets?: Interactable[]): { self: boolean; area: boolean; points: THREE.Vector3[] } | null {
+  previewFieldTarget(id: string, targets?: Interactable[]): { self: boolean; area: boolean; points: THREE.Vector3[]; /** Height of the points above the ground. */ height: number } | null {
     const def = this.defs.get(id)
     if (!def?.field || !this.services || !this.field) return null
     if (this.checkUsable(id, 'field')) return null
     if (targets?.length) {
-      return { self: false, area: targets.length > 1, points: targets.map(t => t.root.position.clone().add(new THREE.Vector3(0, 0.8, 0))) }
+      return { self: false, area: targets.length > 1, points: targets.map(t => t.root.position.clone().add(new THREE.Vector3(0, 0.8, 0))), height: 0.8 }
     }
     const svc = this.services
     const pos = svc.getPlayerPosition()
@@ -715,20 +715,20 @@ export class AbilitySystem {
     if (svc.isSwimming() && !['cure', 'ply', 'wish', 'cure-poison', 'restore', 'revive', 'reveal', 'retreat'].includes(id)) return null
     switch (expr.target) {
       case 'interactable': {
-        if ((def.field.handler ?? def.id) === 'carry' && this.field.getCarried()) return { self: true, area: false, points: [] }
+        if ((def.field.handler ?? def.id) === 'carry' && this.field.getCarried()) return { self: true, area: false, points: [], height: 0 }
         const t = this.field.findTarget(def.id, pos, svc.getPlayerFacing(), expr.range)
-        return t ? { self: false, area: false, points: [t.root.position.clone().add(new THREE.Vector3(0, 0.8, 0))] } : null
+        return t ? { self: false, area: false, points: [t.root.position.clone().add(new THREE.Vector3(0, 0.8, 0))], height: 0.8 } : null
       }
       case 'area': {
         const ts = this.field.findInRadius(def.id, pos, expr.range)
-        return ts.length ? { self: false, area: true, points: ts.map(t => t.root.position.clone().add(new THREE.Vector3(0, 1.0, 0))) } : null
+        return ts.length ? { self: false, area: true, points: ts.map(t => t.root.position.clone().add(new THREE.Vector3(0, 1.0, 0))), height: 1.0 } : null
       }
       case 'npc': {
         const npc = svc.findNearestNPC(expr.range)
-        return npc ? { self: false, area: false, points: [npc.position.clone().add(new THREE.Vector3(0, 1.2, 0))] } : null
+        return npc ? { self: false, area: false, points: [npc.position.clone().add(new THREE.Vector3(0, 1.2, 0))], height: 1.2 } : null
       }
       case 'self':
-        return { self: true, area: false, points: [] }
+        return { self: true, area: false, points: [], height: 0 }
     }
   }
 

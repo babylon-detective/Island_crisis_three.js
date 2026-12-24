@@ -6,6 +6,8 @@
  */
 import type { AbilityDefinition, Element } from '../abilities/AbilityTypes'
 import type { VFXColors } from './VFXSystem'
+import type { SpellRef } from './spells/SpellTypes'
+import { SPELL_EFFECTS } from './spells/SpellEffects'
 
 /** How the effect travels from the caster to the target. */
 export type VFXDelivery = 'projectile' | 'beam' | 'area' | 'self' | 'melee'
@@ -18,6 +20,28 @@ export interface AbilityVFXRecipe {
   colors: VFXColors
   /** Size multiplier for aura / impact. */
   scale: number
+  /** Layered elemental effect: replaces delivery + impact and sets the hit timing. */
+  spell?: SpellRef
+}
+
+/**
+ * Abilities that play a layered spell effect. Levels no ability uses yet
+ * (thunder / frost / tremor 3, wind / growth 2–3) are previewable in the debug editor.
+ */
+export const ABILITY_SPELLS: Record<string, SpellRef> = {
+  fire:      { family: 'fire', level: 1 },
+  flare:     { family: 'fire', level: 2 },
+  supernova: { family: 'fire', level: 3 },
+  spark:     { family: 'thunder', level: 1 },
+  plasma:    { family: 'thunder', level: 2 },
+  whirlwind: { family: 'wind', level: 1 },
+  frost:     { family: 'frost', level: 1 },
+  ice:       { family: 'frost', level: 1 },
+  'ice-2':   { family: 'frost', level: 2 },
+  tremor:    { family: 'tremor', level: 1 },
+  quake:     { family: 'tremor', level: 1 },
+  'quake-2': { family: 'tremor', level: 2 },
+  growth:    { family: 'growth', level: 1 },
 }
 
 export const ELEMENT_VFX_COLORS: Record<Element, VFXColors> = {
@@ -32,11 +56,7 @@ const HEAL_COLORS: VFXColors = { color: 0x5dff9a, color2: 0xfffbe0 }
 
 /** Signature looks for individual verbs (merged over the derived default). */
 const OVERRIDES: Record<string, Partial<AbilityVFXRecipe>> = {
-  frost:       { delivery: 'projectile', impact: 'burst', colors: { color: 0x8fe3ff, color2: 0xffffff } },
   blaze:       { delivery: 'projectile', impact: 'burst', scale: 1.3 },
-  whirlwind:   { delivery: 'area', impact: 'ring', scale: 1.2 },
-  tremor:      { delivery: 'area', impact: 'ring', scale: 1.4 },
-  growth:      { delivery: 'projectile', impact: 'ring' },
   halt:        { delivery: 'beam', impact: 'burst' },
   sleep:       { delivery: 'beam', impact: 'heal', colors: { color: 0x9b8cff, color2: 0xe7e0ff } },
   'mind-read': { delivery: 'beam', impact: 'heal', colors: { color: 0xff9be8, color2: 0xffffff } },
@@ -44,6 +64,9 @@ const OVERRIDES: Record<string, Partial<AbilityVFXRecipe>> = {
 }
 
 export function getAbilityVFX(def: AbilityDefinition, loop: 'battle' | 'field'): AbilityVFXRecipe {
+  const spell = ABILITY_SPELLS[def.id]
+  if (spell) return { delivery: 'area', impact: 'burst', colors: SPELL_EFFECTS[spell.family].colors, scale: 1, spell }
+
   const base: AbilityVFXRecipe = {
     delivery: 'projectile', impact: 'burst', colors: ELEMENT_VFX_COLORS[def.element], scale: 1,
   }

@@ -26,6 +26,8 @@ import { pathLabel } from './AbilityCatalog'
 import type { QuickAbilitySource } from '../InventoryDisplay'
 import type { AbilityCastPresenter } from '../vfx/AbilityCastPresenter'
 import type { VFXSystem } from '../vfx/VFXSystem'
+import { SPELL_FAMILIES, SPELL_LEVELS } from '../vfx/spells/SpellEffects'
+import type { SpellFamily, SpellLevel } from '../vfx/spells/SpellTypes'
 import type { Element } from './AbilityTypes'
 
 export interface AbilityRuntimeDeps {
@@ -41,6 +43,9 @@ export interface AbilityRuntimeDeps {
   /** Ocean surface height; the beach sand band sits just above it. */
   oceanLevel: number
 }
+
+/** Player mesh origin (capsule centre) above the feet; same value as BattleSystem. */
+const PLAYER_HALF_HEIGHT = 0.9
 
 const ELEMENT_COLORS: Record<Element, number> = {
   earth: 0xd9a85b, water: 0x6fc8ff, fire: 0xff7a3d, wind: 0xb9f27a, neutral: 0xeeeeff,
@@ -225,7 +230,24 @@ export class AbilityRuntime {
     const target = npc ? npc.position.clone() : pos.clone().addScaledVector(this.facing(), 4)
     target.y += 1.0
     player.faceTowards(target)
-    this.presenter.presentSpell({ def, loop, casterPos: pos, facing: this.facing(), targets: [target], onImpact: () => {} })
+    this.presenter.presentSpell({
+      def, loop, casterPos: pos, casterGroundY: this.casterGroundY(), facing: this.facing(), targets: [target], onImpact: () => {},
+    })
+  }
+
+  /** Debug: play one layered spell effect (any family and level) 4 m ahead, without a cast. */
+  previewSpell(family: SpellFamily, level: SpellLevel): void {
+    const feet = this.deps.player.getMesh().position.clone().setY(this.casterGroundY())
+    const facing = this.facing()
+    const ground = feet.clone().addScaledVector(facing, 4)
+    this.vfx?.spells.play({ family, level }, [{
+      hands: feet.clone().addScaledVector(facing, 0.45).setY(feet.y + 1.3), ground, chest: ground.clone().setY(ground.y + 1),
+    }])
+  }
+
+  /** The player mesh origin is the capsule centre; spells need the ground under it. */
+  private casterGroundY(): number {
+    return this.deps.player.getMesh().position.y - PLAYER_HALF_HEIGHT
   }
 
   /** True while a field cast animation is playing (movement locked). */
@@ -266,6 +288,8 @@ export class AbilityRuntime {
       casterPos: player.getMesh().position.clone(),
       facing: this.facing(),
       targets: preview.self ? [] : preview.points,
+      targetHeight: preview.height,
+      casterGroundY: this.casterGroundY(),
       onImpact: () => { a.castInField(id, targets) },
       onDone: unlock,
     })
@@ -323,6 +347,7 @@ export class AbilityRuntime {
       console.table(rows)
       return rows.length
     }
+    w.previewSpell = (family: SpellFamily, level: SpellLevel = 1) => this.previewSpell(family, level)
     w.spawnAbilityTestCourse = () => this.spawnTestCourse()
     w.clearAbilityTestCourse = () => this.clearTestCourse()
   }
@@ -394,6 +419,11 @@ export class AbilityRuntime {
             f.add(pick, 'id', ids).name('Ability')
             f.add(pick, 'loop', ['battle', 'field']).name('Look (loop)')
             f.add({ play: () => this.previewVFX(pick.id, pick.loop) }, 'play').name('Preview at nearest NPC')
+            const spell = { family: SPELL_FAMILIES[0], level: 1 as SpellLevel }
+            const sf = f.addFolder('Spell effects')
+            sf.add(spell, 'family', SPELL_FAMILIES).name('Magic type')
+            sf.add(spell, 'level', [...SPELL_LEVELS]).name('Level')
+            sf.add({ play: () => this.previewSpell(spell.family, spell.level) }, 'play').name('Play 4 m ahead')
             if (this.vfx) f.add(this.vfx, 'intensity', 0, 3, 0.05).name('VFX intensity')
             if (this.presenter) {
               const t = this.presenter.timings

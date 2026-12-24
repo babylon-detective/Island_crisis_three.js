@@ -1633,6 +1633,8 @@ class IntegratedThreeJSApp {
       // Ability VFX + cast choreography (spell / shot / item) — one presenter for both loops
       this.vfxSystem = new VFXSystem(this.scene)
       this.vfxSystem.setCameraProvider(() => this.cameraManager.getCamera())
+      this.vfxSystem.setSceneLightUniforms(this.landSystem?.getLandUniforms())
+      this.vfxSystem.warmUpSpells()
       this.castPresenter = new AbilityCastPresenter({
         vfx: this.vfxSystem,
         anim: this.characterAnimationSystem,
