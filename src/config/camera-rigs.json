@@ -1,0 +1,45 @@
+{
+  "_doc": "Indoor camera zones (docs/CAMERA_RIGS.md). A player inside any zone is INDOORS and gets that zone's directed rig; everywhere else is OUTDOORS with the free field camera. Angles are degrees on the map: 0 = +x, 90 = -z, 180 = -x, 270 = +z. Heights are the player's feet. When zones overlap the highest priority wins. Print a starting zone from where you stand with cameraZoneHere(size).",
+  "spaces": [
+    {
+      "id": "tower",
+      "label": "Tower",
+      "kind": "building",
+      "zones": [
+        {
+          "id": "stairs", "label": "Spiral stairs", "priority": 10,
+          "shape": { "type": "cylinder", "center": [-44.45, -8.58], "radius": 4.9, "y": [0.25, 52] },
+          "rig": {
+            "type": "spiral", "center": [-44.45, -8.58], "radius": 7.4, "height": 2.5, "lookHeight": 1.1, "fov": 58,
+            "slabs": [[9.15, 9.55], [21.39, 21.79], [33.53, 33.93], [47.46, 50.99]], "well": 4.9
+          }
+        },
+        {
+          "id": "ground", "label": "Ground floor",
+          "shape": { "type": "box", "min": [-57.2, -1.2, -21.3], "max": [-31.8, 9, 4.1] },
+          "rig": { "type": "track", "around": { "center": [-44.45, -8.58], "goalAngle": 0 }, "goal": [-40.95, -0.26, -8.8], "distance": 5.8, "height": 2.4, "lookHeight": 1.2, "fov": 58 }
+        },
+        {
+          "id": "floor-1", "label": "First floor",
+          "shape": { "type": "box", "min": [-57.2, 9, -21.3], "max": [-31.8, 21.2, 4.1] },
+          "rig": { "type": "track", "around": { "center": [-44.45, -8.58], "goalAngle": 270 }, "goal": [-44.45, 9.55, -4.2], "distance": 5.8, "height": 2.6, "lookHeight": 1.2, "fov": 58 }
+        },
+        {
+          "id": "floor-2", "label": "Second floor",
+          "shape": { "type": "box", "min": [-57.2, 21.2, -21.3], "max": [-31.8, 33.4, 4.1] },
+          "rig": { "type": "track", "around": { "center": [-44.45, -8.58], "goalAngle": 270 }, "goal": [-44.45, 21.79, -4.2], "distance": 5.8, "height": 2.6, "lookHeight": 1.2, "fov": 58 }
+        },
+        {
+          "id": "floor-3", "label": "Third floor",
+          "shape": { "type": "box", "min": [-57.2, 33.4, -21.3], "max": [-31.8, 50.4, 4.1] },
+          "rig": { "type": "track", "around": { "center": [-44.45, -8.58], "goalAngle": 270 }, "goal": [-44.45, 33.93, -4.2], "distance": 5.8, "height": 2.6, "lookHeight": 1.2, "fov": 58 }
+        },
+        {
+          "id": "kiosk", "label": "Roof kiosk",
+          "shape": { "type": "cylinder", "center": [-44.45, -8.58], "radius": 7.8, "y": [50.4, 56] },
+          "rig": { "type": "track", "around": { "center": [-44.45, -8.58], "goalAngle": 0 }, "goal": [-40.2, 50.99, -8.58], "distance": 4.6, "height": 2.2, "lookHeight": 1.2, "fov": 60 }
+        }
+      ]
+    }
+  ]
+}

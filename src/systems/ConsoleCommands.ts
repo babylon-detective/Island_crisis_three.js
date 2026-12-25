@@ -990,6 +990,10 @@ export class ConsoleCommands {
 
 📷 CAMERA MANAGER:
 - switchCamera('thirdperson'/'dialogue'/'battle'/'freeview')  - Switch camera mode
+- cameraSpace()                     - Is the player indoors or outdoors, and in which zone
+- cameraRigs(on)                    - Turn the directed indoor cameras on / off
+- cameraZones(on)                   - Draw the indoor camera zones
+- cameraZoneHere(size)              - Print a new indoor zone around the player
 - getCameraMode()                  - Get current camera mode
 - getCameraInfo()                  - Show detailed camera info
 - cameraOcclusion(true/false)      - Dialogue / battle shot occlusion on/off (no arg = show)

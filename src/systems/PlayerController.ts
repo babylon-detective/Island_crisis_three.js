@@ -1156,11 +1156,6 @@ export class PlayerController {
       return
     }
 
-    // Get camera direction for movement
-    const camera = this.cameraManager.getCamera()
-    const cameraDirection = new THREE.Vector3()
-    camera.getWorldDirection(cameraDirection)
-    
     // Create movement direction
     const moveDirection = new THREE.Vector3()
     
@@ -1168,6 +1163,13 @@ export class PlayerController {
     const hasAnalogInput = !!this.input.analogMovement && this.input.analogMovement.lengthSq() > 1e-6
     const hasDigitalInput = this.input.forward || this.input.backward || this.input.left || this.input.right
     const hasManualMovementInput = hasAnalogInput || hasDigitalInput
+
+    // Movement is relative to the view (the camera, or the indoor rig's settled direction)
+    const cameraDirection = this.cameraManager.getMoveForward(
+      new THREE.Vector3(),
+      hasAnalogInput ? this.input.analogMovement!.x : Number(!!this.input.right) - Number(!!this.input.left),
+      hasAnalogInput ? this.input.analogMovement!.y : Number(!!this.input.forward) - Number(!!this.input.backward),
+    )
 
     // Manual input cancels tap-to-navigate.
     if (hasManualMovementInput) {

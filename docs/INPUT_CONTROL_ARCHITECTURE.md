@@ -221,6 +221,7 @@ Listener order:
 
 ### Mouse
 
+- **Indoors** (zones in `src/config/camera-rigs.json`) the camera is directed: look input from any device only nudges it, then it eases back. Movement follows the directed view. See `docs/CAMERA_RIGS.md`.
 - **Move mouse / trackpad:** camera look, on from the start (the pointer is captured when the browser allows it; uncaptured, the cursor's movement turns the camera).
   - `Esc` releases the pointer and turns mouse look off.
   - Any left click on the game turns it back on (and still does its `K` job).

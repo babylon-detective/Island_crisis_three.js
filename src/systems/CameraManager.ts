@@ -4,6 +4,12 @@ import { BattleCameraController } from './BattleCameraController'
 import { GAMEPAD_LOOK } from './GamepadLook'
 import { CameraOcclusion, type OcclusionActor, type ShotSolution } from './CameraOcclusion'
 import type { BattleShotType, BattleCameraShot } from './BattleCameraController'
+import { CameraRigSystem } from './camera/CameraRigSystem'
+import type { CameraPose, CameraSpaceDef } from './camera/CameraRigTypes'
+import cameraRigsConfig from '../config/camera-rigs.json'
+
+/** The player position is the capsule centre; rigs work from the feet. */
+const PLAYER_HALF_HEIGHT = 0.9
 
 export type CameraMode = 'thirdperson' | 'dialogue' | 'battle' | 'menu'
 type InternalCameraMode = CameraMode | 'freeview'
@@ -147,6 +153,13 @@ export class CameraManager {
   private tpCurrentLookAt: THREE.Vector3 = new THREE.Vector3()
   private tpInitialised: boolean = false
   private touchLookActive: boolean = false
+
+  /** Indoors / outdoors, and the directed indoor cameras (docs/CAMERA_RIGS.md). */
+  public readonly rigs = new CameraRigSystem(
+    (cameraRigsConfig as unknown as { spaces: CameraSpaceDef[] }).spaces,
+    (from, dir, max) => this.clearDistance(from, dir, max),
+  )
+  private readonly rigFeet = new THREE.Vector3()
 
   // Player spotlight
   private playerSpotlight: THREE.SpotLight | null = null
@@ -449,6 +462,7 @@ export class CameraManager {
       this.gameplayMode = mode
     }
     this.currentCamera = this.getCameraForMode(mode)
+    if (mode === 'thirdperson') this.rigs.snap() // back from dialogue / battle / menu: cut, don't blend
 
     // Enable/disable controls
     this.orbitControls.enabled = (mode === 'freeview')
@@ -572,16 +586,68 @@ export class CameraManager {
     }
 
     const sens = this.config.thirdPerson.sensitivity
-    this.tpYaw -= movementX * sens
-    this.tpPitch += movementY * sens
+    this.applyLook(-movementX * sens, movementY * sens)
+  }
 
-    this.tpPitch = Math.max(
-      this.config.thirdPerson.pitchMin,
-      Math.min(this.config.thirdPerson.pitchMax, this.tpPitch),
-    )
+  /** Look input from any device: turns the field orbit, or nudges an indoor rig. */
+  private applyLook(yaw: number, pitch: number): void {
+    if (this.rigs.active) {
+      this.rigs.look(yaw, pitch)
+      return
+    }
+    const { pitchMin, pitchMax } = this.config.thirdPerson
+    this.tpYaw += yaw
+    this.tpPitch = Math.max(pitchMin, Math.min(pitchMax, this.tpPitch + pitch))
+  }
+
+  /** Distance the level leaves free from a point along a direction (minus padding). */
+  private clearDistance(from: THREE.Vector3, dir: THREE.Vector3, max: number): number {
+    if (!this.config.thirdPerson.collisionEnabled || this.collisionMeshes.length === 0) return max
+    this.cameraRaycaster.set(from, dir)
+    this.cameraRaycaster.near = 0
+    this.cameraRaycaster.far = max
+    const hit = this.cameraRaycaster.intersectObjects(this.collisionMeshes, true)[0]
+    return hit ? Math.max(hit.distance - this.config.thirdPerson.collisionPadding, 0.5) : max
   }
 
   private updateThirdPersonCamera(deltaTime: number): void {
+    const feet = this.rigFeet.copy(this.playerPosition)
+    feet.y -= PLAYER_HALF_HEIGHT
+
+    const leftAt = this.rigs.updateZone(feet)
+    if (leftAt !== null) {
+      // Outdoors again: the orbit takes over facing the way the rig was facing
+      this.tpYaw = leftAt
+    }
+    let field: CameraPose | null = null
+    if (this.rigs.active) {
+      this.aimSweep = null
+      this.tpInitialised = false // the orbit starts fresh once outdoors, however the player gets there
+    } else {
+      this.updateFieldOrbit(deltaTime)
+      field = { pos: this.tpCurrentPos, look: this.tpCurrentLookAt, fov: this.config.thirdPerson.fov }
+    }
+
+    const pose = this.rigs.compose(feet, deltaTime, field)
+    this.thirdPersonCamera.position.copy(pose.pos)
+    this.thirdPersonCamera.lookAt(pose.look)
+    if (Math.abs(this.thirdPersonCamera.fov - pose.fov) > 1e-3) {
+      this.thirdPersonCamera.fov = pose.fov
+      this.thirdPersonCamera.updateProjectionMatrix()
+    }
+    this.applyPlayerMeshVisibility('thirdperson')
+  }
+
+  /**
+   * World direction that "forward" input means right now. `x`, `y` is the
+   * movement input (right, up); see CameraRigSystem.getMoveForward.
+   */
+  public getMoveForward(out: THREE.Vector3, x: number, y: number): THREE.Vector3 {
+    return this.rigs.getMoveForward(out, x, y, this.currentCamera, this.tpYaw)
+  }
+
+  /** Free field orbit (outdoors): writes tpCurrentPos / tpCurrentLookAt. */
+  private updateFieldOrbit(deltaTime: number): void {
     const cfg = this.config.thirdPerson
     this.stepAimSweep(deltaTime)
 
@@ -627,16 +693,6 @@ export class CameraManager {
       this.tpCurrentPos.lerp(desiredPos, cfg.smoothing)
       this.tpCurrentLookAt.lerp(desiredLookAt, cfg.rotationSmoothing)
     }
-
-    this.thirdPersonCamera.position.copy(this.tpCurrentPos)
-    this.thirdPersonCamera.lookAt(this.tpCurrentLookAt)
-
-    if (this.thirdPersonCamera.fov !== cfg.fov) {
-      this.thirdPersonCamera.fov = cfg.fov
-      this.thirdPersonCamera.updateProjectionMatrix()
-    }
-
-    this.applyPlayerMeshVisibility('thirdperson')
   }
 
   // ============================================================================
@@ -828,7 +884,7 @@ export class CameraManager {
   }
 
   public getThirdPersonYaw(): number {
-    return this.tpYaw
+    return this.rigs.active ? this.rigs.azimuth : this.tpYaw
   }
 
   /** Place the third-person camera at this orbit yaw (0 = behind a player facing −z). */
@@ -845,6 +901,7 @@ export class CameraManager {
    * (field-ability lock). Mouse / stick / touch look during the sweep cancels it.
    */
   public aimAt(target: THREE.Vector3, duration = 0.35): void {
+    if (this.rigs.active) return // indoors the view stays directed
     const dx = target.x - this.playerPosition.x
     const dz = target.z - this.playerPosition.z
     if (dx * dx + dz * dz < 1e-4) return
@@ -863,7 +920,7 @@ export class CameraManager {
   }
 
   public isAimSweeping(): boolean {
-    return this.aimSweep !== null
+    return this.aimSweep !== null || this.rigs.recentering
   }
 
   public cancelAim(): void {
@@ -954,12 +1011,10 @@ export class CameraManager {
         this.orbitCameraOffset.copy(offset)
       }
     } else if (this.currentMode === 'thirdperson') {
-      this.tpYaw -= this.gpLookVel.x * dt
       const pitch = this.tpPitch + this.gpLookVel.y * dt
-      const { pitchMin, pitchMax } = this.config.thirdPerson
-      this.tpPitch = Math.max(pitchMin, Math.min(pitchMax, pitch))
+      this.applyLook(-this.gpLookVel.x * dt, this.gpLookVel.y * dt)
       // Don't keep pushing into the pitch limit (no sticky clamp on reversal).
-      if (this.tpPitch !== pitch) this.gpLookVel.y = 0
+      if (!this.rigs.active && this.tpPitch !== pitch) this.gpLookVel.y = 0
     } else {
       this.gpLookVel.set(0, 0)
     }
@@ -975,12 +1030,7 @@ export class CameraManager {
   public updatePlayerCameraFromTouch(rawDeltaX: number, rawDeltaY: number): void {
     const touchSens = 0.007 // rad per raw CSS pixel
     if (this.currentMode === 'thirdperson') {
-      this.tpYaw -= rawDeltaX * touchSens
-      this.tpPitch += rawDeltaY * touchSens
-      this.tpPitch = Math.max(
-        this.config.thirdPerson.pitchMin,
-        Math.min(this.config.thirdPerson.pitchMax, this.tpPitch),
-      )
+      this.applyLook(-rawDeltaX * touchSens, rawDeltaY * touchSens)
     } else if (this.currentMode === 'freeview') {
       const orbitSens = 0.005
       const offset = new THREE.Vector3()

@@ -71,6 +71,7 @@ import jumpSpotsConfig from './config/jump-spots.json'
 import partySkitsConfig from './config/party-skits.json'
 import { PartySkits, type SkitDef } from './systems/party/PartySkits'
 import { JumpSpotSystem, type JumpSpotDef } from './systems/JumpSpotSystem'
+import { installCameraRigDebug } from './systems/camera/CameraRigDebug'
 import { MoonPhaseHUD } from './systems/MoonPhaseHUD'
 import { ClimbSystem } from './systems/ClimbSystem'
 import { WaterSystem } from './systems/WaterSystem'
@@ -1755,6 +1756,11 @@ class IntegratedThreeJSApp {
         isFieldFree: () => this.isFieldFree(),
       })
       this.playerController.setJumpManager(this.jumpSpots)
+
+      installCameraRigDebug(this.cameraManager, this.scene, () => {
+        const p = this.playerController.getPosition()
+        return p.setY(p.y - 0.9)
+      })
       this.consoleCommands?.setJumpSpotSystem(this.jumpSpots)
 
       // Potion scatter — procedurally sprinkles potions across the level (data-driven, see SpawnSystem)
